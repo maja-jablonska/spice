@@ -155,7 +155,9 @@ def main():
                     store.setdefault(f"{k}_{tag}_{c}", []).append(spec)
         # Centre-of-mass RV of each star (the orbit's own velocity).
         for c, m in zip(("1", "2"), pair):
-            store.setdefault(f"vcm_{c}", []).append(float(-jnp.dot(m.orbital_velocity, m.los_vector)))
+            # Same sign convention as los_velocities / the spectra's Doppler shifts
+            # (positive = receding).
+            store.setdefault(f"vcm_{c}", []).append(float(jnp.dot(m.orbital_velocity, m.los_vector)))
         print(f"  phase {i + 1}/{len(times)}  {time.time() - t_start:7.1f} s", flush=True)
     for k, v in store.items():
         out[k] = np.asarray(v)
