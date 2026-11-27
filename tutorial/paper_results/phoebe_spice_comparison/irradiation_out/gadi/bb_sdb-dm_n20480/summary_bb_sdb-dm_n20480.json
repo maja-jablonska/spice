@@ -1,0 +1,79 @@
+{
+ "mesh": {},
+ "lc": {
+  "sdb-dm": {
+   "blackbody none Johnson:V": {
+    "noirr_resid_rms_mmag": 0.040297579951982423,
+    "noirr_resid_max_mmag": 0.15861645492259413
+   },
+   "blackbody wilson Johnson:V": {
+    "refl_amp_phoebe_mmag": 118.092873618167,
+    "refl_amp_spice_mmag": 118.11711239619171,
+    "resid_rms_mmag": 0.014750663301363593,
+    "resid_max_mmag": 0.034400480650731424
+   },
+   "blackbody horvat Johnson:V": {
+    "refl_amp_phoebe_mmag": 118.0955212596686,
+    "refl_amp_spice_mmag": 118.11976349500597,
+    "resid_rms_mmag": 0.01475033310072075,
+    "resid_max_mmag": 0.03439852096320806
+   },
+   "blackbody none Johnson:B": {
+    "noirr_resid_rms_mmag": 0.04031741596414392,
+    "noirr_resid_max_mmag": 0.15871627393062226
+   },
+   "blackbody wilson Johnson:B": {
+    "refl_amp_phoebe_mmag": 89.87379103997739,
+    "refl_amp_spice_mmag": 89.88797843508678,
+    "resid_rms_mmag": 0.009796730919019411,
+    "resid_max_mmag": 0.023122158310684426
+   },
+   "blackbody horvat Johnson:B": {
+    "refl_amp_phoebe_mmag": 89.87793820677581,
+    "refl_amp_spice_mmag": 89.89213010547914,
+    "resid_rms_mmag": 0.009796632100344038,
+    "resid_max_mmag": 0.023120556843281292
+   },
+   "spice_t_max": {
+    "wilson": 28013.732398524025,
+    "horvat": 28013.255313088106
+   }
+  }
+ },
+ "settings": {
+  "frac_refl": {
+   "primary": 1.0,
+   "secondary": 0.6
+  },
+  "ld_bol": [
+   "logarithmic",
+   [
+    0.45,
+    0.2
+   ]
+  ],
+  "args": {
+   "part": "lc",
+   "systems": [
+    "sdb-dm"
+   ],
+   "mesh_sizes": [
+    1500,
+    6000
+   ],
+   "lc_mesh": 20480,
+   "n_phase": 40,
+   "n_iterations": 8,
+   "n_wavelengths": 1500,
+   "chunk_size": 256,
+   "atm": [
+    "blackbody"
+   ],
+   "bundle": "mjablonska/TPayne-spice-harps-interp",
+   "revision": "v1.2.0",
+   "vmicro": 2.0,
+   "tag": "bb_sdb-dm_n20480",
+   "out": "out/bb_sdb-dm_n20480"
+  }
+ }
+}
