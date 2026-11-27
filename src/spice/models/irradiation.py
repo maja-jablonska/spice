@@ -54,15 +54,64 @@ except Exception:
 _EPS = 1e-30
 
 
-def mesh_normals(mesh: MeshModel) -> Float[Array, "n_mesh_elements 3"]:
-    """Outward unit normal of each element, taken radially (the convention :attr:`MeshModel.mus` uses)."""
+NORMALS = ("auto", "radial", "geometric")
+
+
+def _is_phoebe(mesh) -> bool:
+    return isinstance(mesh, PhoebeModel)
+
+
+def _face_geometry(triangles: Float[Array, "n 3 3"], centers: Float[Array, "n 3"]):
+    """Unit outward normals and areas of flat triangles.
+
+    Oriented outward with respect to the area-weighted centroid of the body, so
+    vertex winding does not matter (PHOEBE and SPICE wind differently).
+    """
+    cross = jnp.cross(triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0])
+    norm = jnp.linalg.norm(cross, axis=1)
+    normals = cross / (norm[:, None] + 1e-30)
+    areas = 0.5 * norm
+    body_center = jnp.sum(centers * areas[:, None], axis=0) / (jnp.sum(areas) + 1e-30)
+    sign = jnp.where(jnp.sum((centers - body_center) * normals, axis=1) < 0, -1.0, 1.0)
+    return normals * sign[:, None], areas
+
+
+def mesh_normals(mesh, normals: str = "auto") -> Float[Array, "n_mesh_elements 3"]:
+    """Outward unit normal of each element.
+
+    Args:
+        mesh: A :class:`MeshModel` or a PHOEBE model.
+        normals: ``"radial"`` (direction from the body centre, the convention
+            :attr:`MeshModel.mus` uses; exact for spheres), ``"geometric"``
+            (the true facet normal from the triangle's vertices; needed for
+            tidally or rotationally distorted and non-radially pulsating
+            surfaces), or ``"auto"``: geometric for PHOEBE models (Roche
+            meshes), radial for SPICE meshes.
+    """
+    if normals not in NORMALS:
+        raise ValueError(f"normals must be one of {NORMALS}, got {normals!r}")
+    if _is_phoebe(mesh) or normals == "geometric":
+        return _face_geometry(mesh.mesh_elements, mesh.centers)[0]
     d = mesh.d_centers + mesh.center_pulsation_offsets
     return d / (jnp.linalg.norm(d, axis=1, keepdims=True) + 1e-12)
 
 
-def mesh_physical_areas(mesh: MeshModel) -> Float[Array, "n_mesh_elements"]:
-    """Physical surface area of each element [R_sun^2] (``areas * radius**2``)."""
+def mesh_physical_areas(mesh) -> Float[Array, "n_mesh_elements"]:
+    """Physical surface area of each element [R_sun^2].
+
+    ``areas * radius**2`` for SPICE meshes (``areas`` is unit-sphere
+    normalised); the triangle areas for PHOEBE models.
+    """
+    if _is_phoebe(mesh):
+        return _face_geometry(mesh.mesh_elements, mesh.centers)[1]
     return mesh.areas * jnp.square(mesh.radius)
+
+
+def _body_center(mesh):
+    if _is_phoebe(mesh):
+        areas = mesh_physical_areas(mesh)
+        return jnp.sum(mesh.centers * areas[:, None], axis=0) / jnp.sum(areas)
+    return mesh.center
 
 
 LD_LAWS = ("uniform", "linear", "logarithmic", "quadratic", "square_root")
@@ -183,25 +232,56 @@ def incident_flux_from_emitters(target_points: Float[Array, "n_targets 3"],
         Incident flux per target [erg/s/cm^2]. Units of length cancel, so any
         consistent length unit may be used for points and areas.
     """
-    weights = emitter_areas * emitter_radiosities / (jnp.pi * limb_darkening_flux_integral(ld_law, ld_coeffs))
+    row = _coupling_row_fn(emitter_points, emitter_normals, emitter_areas, ld_law, ld_coeffs,
+                           occluder_centers, occluder_radii)
+    return jax.lax.map(lambda args: jnp.dot(row(*args), emitter_radiosities),
+                       (target_points, target_normals), batch_size=batch_size)
+
+
+def _coupling_row_fn(emitter_points, emitter_normals, emitter_areas, ld_law, ld_coeffs,
+                     occluder_centers=None, occluder_radii=None):
+    """``row(p, n)``: flux on a target at ``p`` (normal ``n``) per unit radiosity of each emitter."""
+    weights = emitter_areas / (jnp.pi * limb_darkening_flux_integral(ld_law, ld_coeffs))
     shadowing = occluder_centers is not None
     if shadowing:
         occluder_centers = jnp.atleast_2d(jnp.asarray(occluder_centers))
         occluder_radii = jnp.atleast_1d(jnp.asarray(occluder_radii))
 
-    def one_target(args):
-        p, n = args
+    def row(p, n):
         r = emitter_points - p
         d2 = jnp.sum(r * r, axis=1)
         d = jnp.sqrt(d2 + _EPS)
         cos_t = jnp.clip(jnp.dot(r, n) / d, 0.0, None)
         cos_e = jnp.clip(-jnp.sum(r * emitter_normals, axis=1) / d, 0.0, None)
-        contrib = weights * limb_darkening_profile(cos_e, ld_law, ld_coeffs) * cos_t * cos_e / (d2 + _EPS)
+        out = weights * limb_darkening_profile(cos_e, ld_law, ld_coeffs) * cos_t * cos_e / (d2 + _EPS)
         if shadowing:
-            contrib = contrib * (1.0 - _segment_blocked(p, emitter_points, occluder_centers, occluder_radii))
-        return jnp.sum(contrib)
+            out = out * (1.0 - _segment_blocked(p, emitter_points, occluder_centers, occluder_radii))
+        return out
 
-    return jax.lax.map(one_target, (target_points, target_normals), batch_size=batch_size)
+    return row
+
+
+def coupling_matrix(target_points: Float[Array, "n_targets 3"],
+                    target_normals: Float[Array, "n_targets 3"],
+                    emitter_points: Float[Array, "n_emitters 3"],
+                    emitter_normals: Float[Array, "n_emitters 3"],
+                    emitter_areas: Float[Array, "n_emitters"],
+                    ld_law: str = "uniform",
+                    ld_coeffs: Sequence[float] = (),
+                    occluder_centers: Optional[Float[Array, "n_occluders 3"]] = None,
+                    occluder_radii: Optional[Float[Array, "n_occluders"]] = None,
+                    batch_size: int = 256) -> Float[Array, "n_targets n_emitters"]:
+    """Dense ``K`` with ``incident_flux = K @ emitter_radiosities``.
+
+    The same physics as :func:`incident_flux_from_emitters`, kept in memory
+    (``8 n_targets n_emitters`` bytes at float64) so repeated passes, as in the
+    radiosity iteration, cost a matrix-vector product instead of recomputing
+    the geometry.
+    """
+    row = _coupling_row_fn(emitter_points, emitter_normals, emitter_areas, ld_law, ld_coeffs,
+                           occluder_centers, occluder_radii)
+    return jax.lax.map(lambda args: row(*args), (target_points, target_normals),
+                       batch_size=batch_size)
 
 
 def incident_flux_from_point_source(target_points: Float[Array, "n_targets 3"],
@@ -235,7 +315,7 @@ def incident_flux_from_point_source(target_points: Float[Array, "n_targets 3"],
     return flux
 
 
-def mesh_radiosities(mesh: MeshModel, teff_index: int) -> Float[Array, "n_mesh_elements"]:
+def mesh_radiosities(mesh, teff_index: int) -> Float[Array, "n_mesh_elements"]:
     """Bolometric surface flux ``sigma * Teff**4`` of each element [erg/s/cm^2]."""
     return SIGMA_SB_CGS * jnp.power(mesh.parameters[:, teff_index], 4)
 
@@ -247,19 +327,22 @@ def heated_temperatures(temperatures: Float[Array, "n"],
     return jnp.power(jnp.power(temperatures, 4) + (1.0 - albedo) * incident_flux / SIGMA_SB_CGS, 0.25)
 
 
-def _check_writable(mesh):
-    if isinstance(mesh, PhoebeModel):
-        raise ValueError("PHOEBE models are read-only.")
+def _set_teff(mesh, teff_index, teff):
+    # MeshModel and PhoebeModel are both (named)tuples, so _replace works on
+    # either; for a PHOEBE model this replaces the per-element teffs SPICE read
+    # out of PHOEBE (which must then come from a run with irrad_method='none').
+    return mesh._replace(parameters=jnp.asarray(mesh.parameters).at[:, teff_index].set(teff))
 
 
-def apply_incident_flux(mesh: MeshModel,
+def apply_incident_flux(mesh,
                         incident_flux: Float[Array, "n_mesh_elements"],
                         teff_index: int,
-                        albedo: float = 0.0) -> MeshModel:
+                        albedo: float = 0.0):
     """Raise each element's Teff to re-radiate the absorbed part of ``incident_flux``.
 
     Args:
-        mesh: Model to heat (not a PHOEBE model).
+        mesh: Model to heat (a SPICE mesh, or a PHOEBE model computed with
+            ``irrad_method='none'`` so its Teff is intrinsic).
         incident_flux: Bolometric flux falling on each element [erg/s/cm^2].
         teff_index: Column of ``mesh.parameters`` holding Teff [K].
         albedo: Fraction of the incident flux that does *not* heat the surface;
@@ -269,21 +352,20 @@ def apply_incident_flux(mesh: MeshModel,
             fraction that *is* re-radiated: ``albedo = 1 - irrad_frac_refl_bol``.
 
     Returns:
-        A new MeshModel with the heated Teff column.
+        A new model with the heated Teff column.
     """
-    _check_writable(mesh)
-    t = mesh.parameters[:, teff_index]
-    return mesh._replace(parameters=mesh.parameters.at[:, teff_index].set(
-        heated_temperatures(t, incident_flux, albedo)))
+    t = jnp.asarray(mesh.parameters)[:, teff_index]
+    return _set_teff(mesh, teff_index, heated_temperatures(t, incident_flux, albedo))
 
 
-def irradiate_by_point_source(mesh: MeshModel,
+def irradiate_by_point_source(mesh,
                               source_position: Float[Array, "3"],
                               source_luminosity: float,
                               teff_index: int,
                               albedo: float = 0.0,
                               occluder_centers: Optional[Float[Array, "n_occluders 3"]] = None,
-                              occluder_radii: Optional[Float[Array, "n_occluders"]] = None) -> MeshModel:
+                              occluder_radii: Optional[Float[Array, "n_occluders"]] = None,
+                              normals: str = "auto"):
     """Heat ``mesh`` with an isotropic point source (e.g. a distant companion).
 
     Args:
@@ -292,14 +374,15 @@ def irradiate_by_point_source(mesh: MeshModel,
         teff_index: Column of ``mesh.parameters`` holding Teff.
         albedo: Bolometric albedo of the irradiated surface.
         occluder_centers, occluder_radii: Optional spheres that cast shadows.
+        normals: See :func:`mesh_normals`.
     """
-    flux = incident_flux_from_point_source(mesh.centers, mesh_normals(mesh),
+    flux = incident_flux_from_point_source(mesh.centers, mesh_normals(mesh, normals),
                                            jnp.asarray(source_position), source_luminosity,
                                            occluder_centers, occluder_radii)
     return apply_incident_flux(mesh, flux, teff_index, albedo)
 
 
-def irradiate_by_emitters(mesh: MeshModel,
+def irradiate_by_emitters(mesh,
                           emitter_points: Float[Array, "n_emitters 3"],
                           emitter_normals: Float[Array, "n_emitters 3"],
                           emitter_areas: Float[Array, "n_emitters"],
@@ -310,17 +393,18 @@ def irradiate_by_emitters(mesh: MeshModel,
                           ld_law: str = "uniform",
                           ld_coeffs: Sequence[float] = (),
                           occluder_centers: Optional[Float[Array, "n_occluders 3"]] = None,
-                          occluder_radii: Optional[Float[Array, "n_occluders"]] = None) -> MeshModel:
+                          occluder_radii: Optional[Float[Array, "n_occluders"]] = None,
+                          normals: str = "auto"):
     """Heat ``mesh`` with flat emitters; see :func:`incident_flux_from_emitters`."""
-    flux = incident_flux_from_emitters(mesh.centers, mesh_normals(mesh), emitter_points,
+    flux = incident_flux_from_emitters(mesh.centers, mesh_normals(mesh, normals), emitter_points,
                                        emitter_normals, emitter_areas, emitter_radiosities,
                                        batch_size=batch_size, ld_law=ld_law, ld_coeffs=ld_coeffs,
                                        occluder_centers=occluder_centers, occluder_radii=occluder_radii)
     return apply_incident_flux(mesh, flux, teff_index, albedo)
 
 
-def irradiate_by_mesh(mesh: MeshModel,
-                      source: MeshModel,
+def irradiate_by_mesh(mesh,
+                      source,
                       teff_index: int,
                       source_teff_index: Optional[int] = None,
                       albedo: float = 0.0,
@@ -328,7 +412,8 @@ def irradiate_by_mesh(mesh: MeshModel,
                       ld_law: str = "uniform",
                       ld_coeffs: Sequence[float] = (),
                       occluder_centers: Optional[Float[Array, "n_occluders 3"]] = None,
-                      occluder_radii: Optional[Float[Array, "n_occluders"]] = None) -> MeshModel:
+                      occluder_radii: Optional[Float[Array, "n_occluders"]] = None,
+                      normals: str = "auto"):
     """Heat ``mesh`` with the thermal emission of another mesh, in a single pass.
 
     Each element of ``source`` emits ``sigma * Teff**4`` with the bolometric
@@ -344,26 +429,80 @@ def irradiate_by_mesh(mesh: MeshModel,
         albedo: Bolometric albedo of ``mesh``.
         ld_law, ld_coeffs: Bolometric limb darkening of ``source``.
         occluder_centers, occluder_radii: Optional third bodies that cast shadows.
+        normals: See :func:`mesh_normals` (applies to both meshes).
     """
     source_teff_index = teff_index if source_teff_index is None else source_teff_index
-    return irradiate_by_emitters(mesh, source.centers, mesh_normals(source),
+    return irradiate_by_emitters(mesh, source.centers, mesh_normals(source, normals),
                                  mesh_physical_areas(source),
                                  mesh_radiosities(source, source_teff_index),
                                  teff_index, albedo, batch_size, ld_law, ld_coeffs,
-                                 occluder_centers, occluder_radii)
+                                 occluder_centers, occluder_radii, normals)
 
+
+# -- Heat redistribution -----------------------------------------------------
+
+def redistribute_absorbed(absorbed: Float[Array, "n"],
+                          areas: Float[Array, "n"],
+                          points: Float[Array, "n 3"],
+                          center: Float[Array, "3"],
+                          axis: Float[Array, "3"],
+                          fraction_global: float = 0.0,
+                          fraction_horizontal: float = 0.0,
+                          n_bands: int = 32) -> Float[Array, "n"]:
+    """Spread absorbed flux over the surface, conserving power.
+
+    The three schemes of Horvat et al. (2019, ApJS 240, 36), mixed by fraction:
+
+    * global, ``fraction_global``: spread evenly over the whole surface (an
+      efficient deep circulation);
+    * horizontal, ``fraction_horizontal``: averaged within latitude bands about
+      ``axis`` (zonal winds on a rotating star); ``n_bands`` bands of equal
+      area (equal steps in sin(latitude));
+    * local, the rest: re-emitted where it was absorbed (the Wilson default).
+
+    ``sum(areas * result) == sum(areas * absorbed)`` exactly. The band index is
+    a step function of position, so gradients do not flow through band
+    membership (they do through everything else).
+
+    Args:
+        absorbed: Absorbed flux per element [erg/s/cm^2].
+        areas: Element areas (any unit).
+        points: Element positions [R_sun].
+        center: Body centre [R_sun].
+        axis: Unit axis defining latitude (usually the rotation axis).
+    """
+    absorbed = jnp.asarray(absorbed)
+    total_area = jnp.sum(areas)
+    global_part = jnp.sum(areas * absorbed) / total_area
+    d = points - center
+    sin_lat = jnp.sum(d * axis, axis=1) / (jnp.linalg.norm(d, axis=1) + 1e-30)
+    band = jnp.clip(jnp.floor(0.5 * (sin_lat + 1.0) * n_bands), 0, n_bands - 1).astype(jnp.int32)
+    band = jax.lax.stop_gradient(band)
+    band_power = jax.ops.segment_sum(areas * absorbed, band, num_segments=n_bands)
+    band_area = jax.ops.segment_sum(areas, band, num_segments=n_bands)
+    band_mean = band_power / jnp.maximum(band_area, 1e-300)
+    local = 1.0 - fraction_global - fraction_horizontal
+    return local * absorbed + fraction_horizontal * band_mean[band] + fraction_global * global_part
+
+
+# -- Two-body radiosity ------------------------------------------------------
 
 REFLECTION_MODELS = ("wilson", "horvat")
+# Above this many target-emitter pairs per direction the solver recomputes the
+# geometry every pass instead of holding two dense matrices (~0.5 GB at float64).
+PRECOMPUTE_MAX_PAIRS = 32_000_000
 
 
 class _Surface(NamedTuple):
     points: Float[Array, "n 3"]
     normals: Float[Array, "n 3"]
     areas: Float[Array, "n"]
+    center: Optional[Float[Array, "3"]] = None
+    axis: Optional[Float[Array, "3"]] = None
 
 
-def solve_mutual_radiosity(surface1: Tuple[Array, Array, Array],
-                           surface2: Tuple[Array, Array, Array],
+def solve_mutual_radiosity(surface1: Tuple,
+                           surface2: Tuple,
                            intrinsic_flux1: Float[Array, "n1"],
                            intrinsic_flux2: Float[Array, "n2"],
                            albedo1: float = 0.0,
@@ -375,18 +514,24 @@ def solve_mutual_radiosity(surface1: Tuple[Array, Array, Array],
                            batch_size: int = 256,
                            occluder_centers: Optional[Float[Array, "n_occluders 3"]] = None,
                            occluder_radii: Optional[Float[Array, "n_occluders"]] = None,
-                           ) -> Tuple[Float[Array, "n1"], Float[Array, "n2"]]:
+                           redistribution1: Tuple[float, float] = (0.0, 0.0),
+                           redistribution2: Tuple[float, float] = (0.0, 0.0),
+                           n_bands: int = 32,
+                           precompute: Optional[bool] = None,
+                           return_incident: bool = False):
     """Total outgoing bolometric flux of two convex bodies irradiating each other.
 
-    Each surface is ``(points [R_sun], unit normals, areas [R_sun^2])``. The
+    Each surface is ``(points [R_sun], unit normals, areas [R_sun^2])``, plus
+    ``center`` and ``axis`` when heat is redistributed horizontally. The
     outgoing flux ``J = F_intrinsic + F_reprocessed``, where the reprocessed
     part is ``(1 - albedo)`` times the flux falling on the element from the
-    other body's total ``J``. Light bounces back and forth, so the system is
-    solved by fixed-point (Gauss-Seidel) iteration: iteration 1 is the
-    single-pass answer, and each further one adds a round trip, roughly
+    other body's total ``J``, optionally redistributed over the surface
+    (:func:`redistribute_absorbed`). Light bounces back and forth, so the
+    system is solved by fixed-point (Gauss-Seidel) iteration: iteration 1 is
+    the single-pass answer, and each further one adds a round trip, roughly
     ``(R1 R2 / a**2)**2`` smaller. Well-detached pairs converge to <1e-6 in 3-4
     iterations; the default 8 is enough down to gaps of ~0.3 R between the
-    surfaces. Costs ``2 n_iterations`` mesh-to-mesh passes of ``n1 * n2`` each.
+    surfaces.
 
     ``reflection`` sets how the reprocessed part leaves the surface, following
     PHOEBE's two irradiation schemes (Horvat et al. 2019):
@@ -397,51 +542,97 @@ def solve_mutual_radiosity(surface1: Tuple[Array, Array, Array],
     Self-irradiation is ignored, which is exact for convex bodies (PHOEBE makes
     the same assumption in its convex solver).
 
+    Args:
+        redistribution1, redistribution2: ``(fraction_global, fraction_horizontal)``
+            of each body's absorbed flux (default ``(0, 0)``: all local, as PHOEBE).
+        n_bands: Latitude bands for horizontal redistribution.
+        precompute: Hold the two coupling matrices in memory and iterate with
+            matrix-vector products (``None``: when ``n1 * n2`` is at most
+            :data:`PRECOMPUTE_MAX_PAIRS`). Same result either way; precomputing
+            is several times faster for the meshes that fit.
+        return_incident: Also return the flux *falling on* each element from
+            the other body (input to :func:`scattered_light`).
+
     Returns:
-        ``(J1, J2)`` [erg/s/cm^2]; ``Teff_heated = (J / sigma) ** 0.25``.
+        ``(J1, J2)`` [erg/s/cm^2], or ``(J1, J2, E1, E2)`` with the incident
+        fluxes; ``Teff_heated = (J / sigma) ** 0.25``.
     """
     if reflection not in REFLECTION_MODELS:
         raise ValueError(f"reflection must be one of {REFLECTION_MODELS}, got {reflection!r}")
     if n_iterations < 1:
         raise ValueError("n_iterations must be >= 1")
     s1, s2 = _Surface(*surface1), _Surface(*surface2)
+    n1, n2 = s1.points.shape[0], s2.points.shape[0]
+    if precompute is None:
+        precompute = n1 * n2 <= PRECOMPUTE_MAX_PAIRS
     occl = dict(occluder_centers=occluder_centers, occluder_radii=occluder_radii,
                 batch_size=batch_size)
-
-    def flux_on(target, source, radiosity, ld):
-        law, coeffs = ld
-        return incident_flux_from_emitters(target.points, target.normals, source.points,
-                                           source.normals, source.areas, radiosity,
-                                           ld_law=law, ld_coeffs=coeffs, **occl)
-
-    # The intrinsic part never changes, so its contribution is computed once.
-    base_on1 = flux_on(s1, s2, intrinsic_flux2, ld2)
-    base_on2 = flux_on(s2, s1, intrinsic_flux1, ld1)
     refl_ld1 = ld1 if reflection == "wilson" else ("uniform", ())
     refl_ld2 = ld2 if reflection == "wilson" else ("uniform", ())
+
+    def matrix_free(target, source, ld):
+        law, coeffs = ld
+        return lambda radiosity: incident_flux_from_emitters(
+            target.points, target.normals, source.points, source.normals, source.areas,
+            radiosity, ld_law=law, ld_coeffs=coeffs, **occl)
+
+    def dense(target, source, ld):
+        law, coeffs = ld
+        k = coupling_matrix(target.points, target.normals, source.points, source.normals,
+                            source.areas, law, coeffs, **occl)
+        return lambda radiosity: k @ radiosity
+
+    build = dense if precompute else matrix_free
+    # Operators for the reflected (iterated) light, built once.
+    refl_on1 = build(s1, s2, refl_ld2)
+    refl_on2 = build(s2, s1, refl_ld1)
+    # The intrinsic part never changes, so its contribution is computed once,
+    # reusing the reflected-light operator when the laws coincide (wilson).
+    # (Compared by law name only: coefficients may be traced JAX values.)
+    same1 = reflection == "wilson" or ld1[0] == "uniform"
+    same2 = reflection == "wilson" or ld2[0] == "uniform"
+    base_on1 = (refl_on1 if same2 else matrix_free(s1, s2, ld2))(intrinsic_flux2)
+    base_on2 = (refl_on2 if same1 else matrix_free(s2, s1, ld1))(intrinsic_flux1)
+
+    def reprocess(incident, albedo, surface, redistribution):
+        absorbed = (1.0 - albedo) * incident
+        f_glob, f_hor = redistribution
+        if isinstance(f_glob, (int, float)) and isinstance(f_hor, (int, float)) and f_glob == 0 and f_hor == 0:
+            return absorbed
+        center = surface.center if surface.center is not None else jnp.mean(surface.points, axis=0)
+        axis = surface.axis if surface.axis is not None else jnp.array([0.0, 0.0, 1.0])
+        return redistribute_absorbed(absorbed, surface.areas, surface.points, center, axis,
+                                     f_glob, f_hor, n_bands)
 
     # Iteration 1 is the single pass; each further one is a Gauss-Seidel round
     # trip (body 1 updated from body 2, then body 2 from the *new* body 1), so
     # the error shrinks by the square of the per-bounce gain every iteration.
     # A fixed count (not a while loop) keeps the solver reverse-differentiable.
-    reproc1 = (1.0 - albedo1) * base_on1
-    reproc2 = (1.0 - albedo2) * base_on2
+    inc1, inc2 = base_on1, base_on2
+    reproc1 = reprocess(inc1, albedo1, s1, redistribution1)
+    reproc2 = reprocess(inc2, albedo2, s2, redistribution2)
     for _ in range(n_iterations - 1):
-        reproc1 = (1.0 - albedo1) * (base_on1 + flux_on(s1, s2, reproc2, refl_ld2))
-        reproc2 = (1.0 - albedo2) * (base_on2 + flux_on(s2, s1, reproc1, refl_ld1))
-    return intrinsic_flux1 + reproc1, intrinsic_flux2 + reproc2
+        inc1 = base_on1 + refl_on1(reproc2)
+        reproc1 = reprocess(inc1, albedo1, s1, redistribution1)
+        inc2 = base_on2 + refl_on2(reproc1)
+        reproc2 = reprocess(inc2, albedo2, s2, redistribution2)
+    j1, j2 = intrinsic_flux1 + reproc1, intrinsic_flux2 + reproc2
+    if return_incident:
+        return j1, j2, inc1, inc2
+    return j1, j2
 
 
-def _mesh_surface(mesh: MeshModel):
-    return mesh.centers, mesh_normals(mesh), mesh_physical_areas(mesh)
+def _mesh_surface(mesh, normals="auto"):
+    return _Surface(mesh.centers, mesh_normals(mesh, normals), mesh_physical_areas(mesh),
+                    _body_center(mesh), jnp.asarray(mesh.rotation_axis))
 
 
 def _ld_spec(law, coeffs):
     return (law, tuple(coeffs) if coeffs is not None else ())
 
 
-def mutual_irradiation(body1: MeshModel,
-                       body2: MeshModel,
+def mutual_irradiation(body1,
+                       body2,
                        teff_index1: int,
                        teff_index2: Optional[int] = None,
                        albedo1: float = 0.0,
@@ -455,7 +646,12 @@ def mutual_irradiation(body1: MeshModel,
                        batch_size: int = 256,
                        occluder_centers: Optional[Float[Array, "n_occluders 3"]] = None,
                        occluder_radii: Optional[Float[Array, "n_occluders"]] = None,
-                       ) -> Tuple[MeshModel, MeshModel]:
+                       redistribution1: Tuple[float, float] = (0.0, 0.0),
+                       redistribution2: Tuple[float, float] = (0.0, 0.0),
+                       n_bands: int = 32,
+                       normals: str = "auto",
+                       precompute: Optional[bool] = None,
+                       return_incident: bool = False):
     """Heat two bodies by each other's light (the reflection effect), from their intrinsic Teff.
 
     Solves :func:`solve_mutual_radiosity` on the two meshes as placed in the
@@ -467,39 +663,52 @@ def mutual_irradiation(body1: MeshModel,
     The inputs must carry the *intrinsic* Teff: this function reads it as the
     interior flux, so feeding it already-heated models heats them twice.
 
+    Works on SPICE meshes and on PHOEBE models (Roche geometry, with true
+    facet normals); a PHOEBE model's Teff must come from a PHOEBE run with
+    ``irrad_method='none'``.
+
     Args:
-        body1, body2: The two models (not PHOEBE models: their Teff is read-only).
+        body1, body2: The two models.
         teff_index1, teff_index2: Teff column of each (``teff_index2`` defaults to ``teff_index1``).
         albedo1, albedo2: Bolometric albedo, ``1 - irrad_frac_refl_bol`` in PHOEBE terms.
         ld_law1, ld_coeffs1, ld_law2, ld_coeffs2: Bolometric limb darkening
-            (body 2 defaults to body 1's law and coefficients).
+            (body 2 defaults to body 1's law and coefficients); see also
+            :data:`EDDINGTON_LD` and :func:`bolometric_limb_darkening`.
         reflection: ``"wilson"`` or ``"horvat"``; see :func:`solve_mutual_radiosity`.
         n_iterations: Radiosity iterations (1 = single pass, no back-reflection).
         occluder_centers, occluder_radii: Optional third bodies that cast shadows.
+        redistribution1, redistribution2: ``(fraction_global, fraction_horizontal)``
+            heat redistribution of each body (latitude about its ``rotation_axis``).
+        n_bands: Latitude bands for horizontal redistribution.
+        normals: See :func:`mesh_normals`.
+        precompute: See :func:`solve_mutual_radiosity`.
+        return_incident: Also return each body's incident bolometric flux
+            (for :func:`scattered_light`).
 
     Returns:
-        ``(heated_body1, heated_body2)``.
+        ``(heated_body1, heated_body2)``, plus ``(incident1, incident2)`` if
+        ``return_incident``.
     """
-    _check_writable(body1)
-    _check_writable(body2)
     teff_index2 = teff_index1 if teff_index2 is None else teff_index2
     if ld_law2 is None:
         ld_law2, ld_coeffs2 = ld_law1, ld_coeffs1
-    j1, j2 = solve_mutual_radiosity(
-        _mesh_surface(body1), _mesh_surface(body2),
+    out = solve_mutual_radiosity(
+        _mesh_surface(body1, normals), _mesh_surface(body2, normals),
         mesh_radiosities(body1, teff_index1), mesh_radiosities(body2, teff_index2),
         albedo1, albedo2, _ld_spec(ld_law1, ld_coeffs1), _ld_spec(ld_law2, ld_coeffs2),
         reflection=reflection, n_iterations=n_iterations, batch_size=batch_size,
-        occluder_centers=occluder_centers, occluder_radii=occluder_radii)
+        occluder_centers=occluder_centers, occluder_radii=occluder_radii,
+        redistribution1=tuple(redistribution1), redistribution2=tuple(redistribution2),
+        n_bands=n_bands, precompute=precompute, return_incident=return_incident)
+    j1, j2 = out[0], out[1]
+    heated = (_set_teff(body1, teff_index1, jnp.power(j1 / SIGMA_SB_CGS, 0.25)),
+              _set_teff(body2, teff_index2, jnp.power(j2 / SIGMA_SB_CGS, 0.25)))
+    if return_incident:
+        return heated + (out[2], out[3])
+    return heated
 
-    def set_teff(mesh, index, j):
-        return mesh._replace(parameters=mesh.parameters.at[:, index].set(
-            jnp.power(j / SIGMA_SB_CGS, 0.25)))
 
-    return set_teff(body1, teff_index1, j1), set_teff(body2, teff_index2, j2)
-
-
-def irradiate_binary(body1: MeshModel, body2: MeshModel, teff_index: int, **kwargs) -> Tuple[MeshModel, MeshModel]:
+def irradiate_binary(body1, body2, teff_index: int, **kwargs):
     """Apply the reflection effect to one epoch of a binary.
 
     Thin wrapper around :func:`mutual_irradiation` for the output of
@@ -507,7 +716,9 @@ def irradiate_binary(body1: MeshModel, body2: MeshModel, teff_index: int, **kwar
     :func:`~spice.models.binary.evaluate_orbit_at_times`). Those models are
     rebuilt from the intrinsic bodies at every epoch, so calling this once per
     epoch never compounds the heating. Occlusion is geometric and unaffected,
-    so the order (evaluate the orbit, then irradiate) does not matter.
+    so the order (evaluate the orbit, then irradiate) does not matter. The
+    orbit functions can also do this for you: pass ``irradiation=``
+    :class:`IrradiationSettings` to them.
 
     Example::
 
@@ -520,3 +731,162 @@ def irradiate_binary(body1: MeshModel, body2: MeshModel, teff_index: int, **kwar
     ``albedo1``/``albedo2``, limb darkening, ``reflection``, ``n_iterations``...).
     """
     return mutual_irradiation(body1, body2, teff_index, **kwargs)
+
+
+class IrradiationSettings(NamedTuple):
+    """Reflection-effect settings for the binary orbit functions.
+
+    Pass as ``irradiation=`` to :func:`~spice.models.binary.evaluate_orbit`,
+    :func:`~spice.models.binary.evaluate_orbit_at_times` or
+    :func:`~spice.models.binary.evaluate_orbit_at_times_stacked`; every epoch
+    is then heated with :func:`mutual_irradiation` from the intrinsic bodies.
+    Fields are the keyword arguments of :func:`mutual_irradiation`. Albedos,
+    limb-darkening coefficients and redistribution fractions may be JAX
+    values (and differentiated); the rest are static.
+    """
+    teff_index1: int
+    teff_index2: Optional[int] = None
+    albedo1: float = 0.0
+    albedo2: float = 0.0
+    ld_law1: str = "uniform"
+    ld_coeffs1: Sequence[float] = ()
+    ld_law2: Optional[str] = None
+    ld_coeffs2: Optional[Sequence[float]] = None
+    reflection: str = "wilson"
+    n_iterations: int = 8
+    redistribution1: Tuple[float, float] = (0.0, 0.0)
+    redistribution2: Tuple[float, float] = (0.0, 0.0)
+    n_bands: int = 32
+    normals: str = "auto"
+    precompute: Optional[bool] = None
+    batch_size: int = 256
+
+
+def apply_irradiation(body1, body2, settings: IrradiationSettings):
+    """Heat one epoch with ``settings`` (see :class:`IrradiationSettings`)."""
+    return mutual_irradiation(body1, body2, **settings._asdict())
+
+
+def apply_irradiation_stacked(bodies1, bodies2, settings: IrradiationSettings):
+    """Heat stacked-time models (leading time axis) epoch by epoch.
+
+    Uses ``lax.map`` rather than ``vmap`` so memory stays that of one epoch
+    (the coupling matrices are per epoch).
+    """
+    return jax.lax.map(lambda pair: apply_irradiation(pair[0], pair[1], settings),
+                       (bodies1, bodies2))
+
+
+# -- Scattered (reflected) light ----------------------------------------------
+
+# (R_sun / pc)^2, the dilution simulate_observed_flux applies (with 1/d_pc^2).
+_RSUN_PC_SQ = 5.08326693599739e-16
+
+
+def planck_sed(log_wavelengths: Float[Array, "n_wavelengths"], teff: float) -> Float[Array, "n_wavelengths"]:
+    """Spectral shape of a blackbody per unit bolometric flux, ``pi B_lambda(T) / (sigma T^4)`` [1/Angstrom].
+
+    Multiply by a bolometric flux to get the spectral flux; integrates to 1
+    over all wavelengths. Use as the source spectrum in :func:`scattered_light`.
+    """
+    h, c, k = 6.62607015e-27, 2.99792458e10, 1.380649e-16
+    wave_cm = 10.0 ** (jnp.asarray(log_wavelengths) - 8.0)
+    x = jnp.clip(h * c / (wave_cm * k * teff), None, 700.0)
+    b_lambda = 2.0 * h * c ** 2 / wave_cm ** 5 / jnp.expm1(x)          # per cm
+    return jnp.pi * b_lambda * 1e-8 / (SIGMA_SB_CGS * teff ** 4)
+
+
+def scattered_light(log_wavelengths: Float[Array, "n_wavelengths"],
+                    mesh,
+                    incident_flux: Float[Array, "n_mesh_elements"],
+                    source_sed: Float[Array, "n_wavelengths"],
+                    scattering_albedo: float,
+                    distance: float = 10.0) -> Float[Array, "n_wavelengths 2"]:
+    """Observed flux of light scattered off ``mesh``, in the source's colours.
+
+    The heating in :func:`mutual_irradiation` turns absorbed light into the
+    surface's own (hotter) thermal spectrum. Scattering is the other channel:
+    a fraction ``scattering_albedo`` of the incident bolometric flux leaves the
+    surface unabsorbed, Lambertian, with the *source's* spectrum. Energy is
+    shared as heating ``1 - albedo``, scattering ``scattering_albedo``, lost
+    ``albedo - scattering_albedo``, so ``scattering_albedo <= albedo``.
+
+    This is the dominant optical signal of cold irradiated companions (planets,
+    brown dwarfs) and adds to the thermal reflection effect of stars.
+
+    Args:
+        log_wavelengths: log10 wavelengths [Angstrom].
+        mesh: The irradiated body at this epoch (its visible projected areas
+            and occlusion are used).
+        incident_flux: Bolometric flux falling on each element
+            (``return_incident=True`` in :func:`mutual_irradiation`).
+        source_sed: Source spectrum per unit bolometric flux [1/Angstrom] on the
+            same grid, e.g. :func:`planck_sed`, or the source's own synthetic
+            spectrum divided by its bolometric flux.
+        scattering_albedo: Bolometric scattering albedo (may be a JAX value).
+        distance: Distance to the observer [pc], as in ``simulate_observed_flux``.
+
+    Returns:
+        ``(n_wavelengths, 2)`` flux [erg/s/cm^2/Angstrom], columns as
+        ``simulate_observed_flux`` (flux, continuum); add it to the body's own flux.
+    """
+    radiance = scattering_albedo * jnp.sum(incident_flux * mesh.visible_cast_areas) / jnp.pi
+    flux = radiance * jnp.asarray(source_sed) * _RSUN_PC_SQ / distance ** 2
+    return jnp.stack([flux, flux], axis=-1)
+
+
+# -- Bolometric limb darkening -----------------------------------------------
+
+EDDINGTON_LD = ("linear", (0.6,))
+"""Bolometric LD of a grey atmosphere in the Eddington approximation,
+``I(mu)/I(1) = (2 + 3 mu) / 5``. A reasonable default for any star without
+tabulated coefficients (bolometric LD varies far less than LD in a band)."""
+
+
+def _ld_basis(mu, law):
+    one_minus = 1.0 - mu
+    if law == "linear":
+        return jnp.stack([-one_minus], axis=-1)
+    if law == "logarithmic":
+        return jnp.stack([-one_minus, -mu * jnp.log(jnp.maximum(mu, 1e-300))], axis=-1)
+    if law == "quadratic":
+        return jnp.stack([-one_minus, -one_minus ** 2], axis=-1)
+    if law == "square_root":
+        return jnp.stack([-one_minus, -(1.0 - jnp.sqrt(jnp.maximum(mu, 1e-30)))], axis=-1)
+    raise ValueError(f"cannot fit law {law!r}; choose one of {LD_LAWS[1:]}")
+
+
+def fit_limb_darkening(mus: Float[Array, "n"], intensities: Float[Array, "n"],
+                       law: str = "logarithmic") -> Tuple[str, Tuple[float, ...]]:
+    """Least-squares coefficients of ``law`` for a tabulated ``I(mu)``.
+
+    Fits ``I(mu)/I(1) - 1`` (the laws are linear in their coefficients), with
+    the flux-weighting ``mu`` so the disc-integrated flux is what is matched.
+
+    Returns:
+        ``(law, coeffs)``, ready for ``ld_law``/``ld_coeffs`` arguments.
+    """
+    mus = jnp.asarray(mus)
+    profile = jnp.asarray(intensities) / jnp.asarray(intensities)[jnp.argmax(mus)]
+    a = _ld_basis(mus, law) * mus[:, None]
+    b = (profile - 1.0) * mus
+    coeffs = jnp.linalg.lstsq(a, b)[0]
+    return law, tuple(float(c) for c in coeffs)
+
+
+def bolometric_limb_darkening(intensity_fn, parameters: Float[Array, "n_parameters"],
+                              log_wavelengths: Float[Array, "n_wavelengths"],
+                              law: str = "logarithmic",
+                              mus: Optional[Float[Array, "n_mu"]] = None) -> Tuple[str, Tuple[float, ...]]:
+    """Fit a limb-darkening law to an emulator's wavelength-integrated ``I(mu)``.
+
+    Integrates ``intensity_fn(log_wavelengths, mu, parameters)`` over the grid
+    and fits ``law`` with :func:`fit_limb_darkening`. Bolometric only if the
+    grid covers most of the star's flux: for an emulator with a limited range
+    (e.g. 3780-6910 A) it is that band's LD, which is stronger than the
+    bolometric one; :data:`EDDINGTON_LD` may then be the better choice.
+    """
+    mus = jnp.linspace(0.02, 1.0, 50) if mus is None else jnp.asarray(mus)
+    wl = 10.0 ** jnp.asarray(log_wavelengths)
+    per_mu = jax.vmap(lambda m: intensity_fn(jnp.asarray(log_wavelengths), m, parameters)[:, 0])(mus)
+    return fit_limb_darkening(mus, jnp.trapezoid(per_mu, wl, axis=1), law)

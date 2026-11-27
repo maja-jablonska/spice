@@ -1,0 +1,359 @@
+{
+ "mesh": {
+  "roche-hot-cool": {
+   "quadrature 1500": {
+    "wilson": {
+     "primary": {
+      "dT_phoebe_max": 59.31003165988841,
+      "dT_spice_max": 60.4816484905441,
+      "resid_rms_K": 0.18977114429608707,
+      "resid_max_K": 1.6870141499148303,
+      "bump_rel_rms": 0.021803514970991172,
+      "power_ratio": 1.0002253156221215,
+      "n_heated": 329,
+      "n": 1710
+     },
+     "secondary": {
+      "dT_phoebe_max": 1793.9393034752247,
+      "dT_spice_max": 1802.8107610565648,
+      "resid_rms_K": 5.763316190053353,
+      "resid_max_K": 28.794429785081775,
+      "bump_rel_rms": 0.01582137137476321,
+      "power_ratio": 1.0025754546042671,
+      "n_heated": 625,
+      "n": 1712
+     }
+    },
+    "horvat": {
+     "primary": {
+      "dT_phoebe_max": 58.346867404006844,
+      "dT_spice_max": 59.50062947371407,
+      "resid_rms_K": 0.18661250752648698,
+      "resid_max_K": 1.6601123733398708,
+      "bump_rel_rms": 0.021757219225686478,
+      "power_ratio": 1.0002064979031222,
+      "n_heated": 327,
+      "n": 1710
+     },
+     "secondary": {
+      "dT_phoebe_max": 1793.1667757766918,
+      "dT_spice_max": 1802.0352822810491,
+      "resid_rms_K": 5.760762261070992,
+      "resid_max_K": 28.784583744124575,
+      "bump_rel_rms": 0.015816908057562504,
+      "power_ratio": 1.0025748304550024,
+      "n_heated": 625,
+      "n": 1712
+     }
+    },
+    "phoebe_scheme_gap_K": {
+     "primary": 0.9631642558815656,
+     "secondary": 0.7725276985329401
+    },
+    "time": 0.1375,
+    "separation": 4.076802979794676
+   },
+   "quadrature 6000": {
+    "wilson": {
+     "primary": {
+      "dT_phoebe_max": 60.50957579492024,
+      "dT_spice_max": 61.14854741031195,
+      "resid_rms_K": 0.09255930236983287,
+      "resid_max_K": 1.3729100450618716,
+      "bump_rel_rms": 0.009641637202152813,
+      "power_ratio": 1.0008555207623173,
+      "n_heated": 1214,
+      "n": 6880
+     },
+     "secondary": {
+      "dT_phoebe_max": 1798.2652307882681,
+      "dT_spice_max": 1803.5827097436022,
+      "resid_rms_K": 2.9911478112114325,
+      "resid_max_K": 22.23006874423936,
+      "bump_rel_rms": 0.009033293552428568,
+      "power_ratio": 1.0010950851607534,
+      "n_heated": 2485,
+      "n": 6800
+     }
+    },
+    "horvat": {
+     "primary": {
+      "dT_phoebe_max": 59.529654141420906,
+      "dT_spice_max": 60.15782607017536,
+      "resid_rms_K": 0.09099845283416429,
+      "resid_max_K": 1.3524037717124884,
+      "bump_rel_rms": 0.009671219180117744,
+      "power_ratio": 1.0008360136822327,
+      "n_heated": 1213,
+      "n": 6880
+     },
+     "secondary": {
+      "dT_phoebe_max": 1797.4947847903968,
+      "dT_spice_max": 1802.805096685831,
+      "resid_rms_K": 2.989406509856444,
+      "resid_max_K": 22.217244546038273,
+      "bump_rel_rms": 0.009031436271383371,
+      "power_ratio": 1.0010927768962172,
+      "n_heated": 2485,
+      "n": 6800
+     }
+    },
+    "phoebe_scheme_gap_K": {
+     "primary": 0.979921653499332,
+     "secondary": 0.7704459978713203
+    },
+    "time": 0.1375,
+    "separation": 4.103799051359516
+   },
+   "quadrature 20000": {
+    "wilson": {
+     "primary": {
+      "dT_phoebe_max": 61.114746060602556,
+      "dT_spice_max": 61.23094989854508,
+      "resid_rms_K": 0.03460825945727102,
+      "resid_max_K": 0.8230506246036384,
+      "bump_rel_rms": 0.004653702425211244,
+      "power_ratio": 1.0000629977637987,
+      "n_heated": 4152,
+      "n": 22702
+     },
+     "secondary": {
+      "dT_phoebe_max": 1802.6353746496434,
+      "dT_spice_max": 1803.0948000620801,
+      "resid_rms_K": 1.3537618995949772,
+      "resid_max_K": 12.94855645379721,
+      "bump_rel_rms": 0.004430788413140583,
+      "power_ratio": 1.0002579040886859,
+      "n_heated": 8562,
+      "n": 22706
+     }
+    },
+    "horvat": {
+     "primary": {
+      "dT_phoebe_max": 60.12457653530146,
+      "dT_spice_max": 60.23949949953021,
+      "resid_rms_K": 0.03404703540863694,
+      "resid_max_K": 0.8098843147490697,
+      "bump_rel_rms": 0.004675195991402118,
+      "power_ratio": 1.0000681575986639,
+      "n_heated": 4149,
+      "n": 22702
+     },
+     "secondary": {
+      "dT_phoebe_max": 1801.8587865006602,
+      "dT_spice_max": 1802.318724326893,
+      "resid_rms_K": 1.3531469148057684,
+      "resid_max_K": 12.940271362277599,
+      "bump_rel_rms": 0.004429907873907134,
+      "power_ratio": 1.0002582485384077,
+      "n_heated": 8562,
+      "n": 22706
+     }
+    },
+    "phoebe_scheme_gap_K": {
+     "primary": 0.9901695253010985,
+     "secondary": 0.7765881489831372
+    },
+    "time": 0.1375,
+    "separation": 4.071885203300831
+   }
+  },
+  "roche-twins": {
+   "quadrature 1500": {
+    "wilson": {
+     "primary": {
+      "dT_phoebe_max": 387.64911665439286,
+      "dT_spice_max": 396.0183680281243,
+      "resid_rms_K": 1.8450035005310013,
+      "resid_max_K": 22.20013077274143,
+      "bump_rel_rms": 0.02061279957649072,
+      "power_ratio": 1.0037591533647092,
+      "n_heated": 422,
+      "n": 1710
+     },
+     "secondary": {
+      "dT_phoebe_max": 254.0391542553798,
+      "dT_spice_max": 259.78821034114753,
+      "resid_rms_K": 1.2243689620037255,
+      "resid_max_K": 14.871701639123785,
+      "bump_rel_rms": 0.02102339804789727,
+      "power_ratio": 1.0037257245327844,
+      "n_heated": 414,
+      "n": 1710
+     }
+    },
+    "horvat": {
+     "primary": {
+      "dT_phoebe_max": 386.73199190343894,
+      "dT_spice_max": 395.05053492550087,
+      "resid_rms_K": 1.8360751544401,
+      "resid_max_K": 22.10082812012115,
+      "bump_rel_rms": 0.020593673941763594,
+      "power_ratio": 1.0037034934460605,
+      "n_heated": 422,
+      "n": 1710
+     },
+     "secondary": {
+      "dT_phoebe_max": 253.16952013032005,
+      "dT_spice_max": 258.8692688983383,
+      "resid_rms_K": 1.215747043317405,
+      "resid_max_K": 14.775254497510105,
+      "bump_rel_rms": 0.020996632588647694,
+      "power_ratio": 1.0036475985546218,
+      "n_heated": 414,
+      "n": 1710
+     }
+    },
+    "phoebe_scheme_gap_K": {
+     "primary": 0.9207935448494027,
+     "secondary": 0.8733197372293944
+    },
+    "time": 0.15,
+    "separation": 4.055686265098451
+   },
+   "quadrature 6000": {
+    "wilson": {
+     "primary": {
+      "dT_phoebe_max": 396.4856758780188,
+      "dT_spice_max": 397.75543935111637,
+      "resid_rms_K": 0.5373725660534392,
+      "resid_max_K": 4.912358188084909,
+      "bump_rel_rms": 0.009543011538614943,
+      "power_ratio": 1.000164949968518,
+      "n_heated": 1676,
+      "n": 6814
+     },
+     "secondary": {
+      "dT_phoebe_max": 260.11568578765946,
+      "dT_spice_max": 260.97829743422517,
+      "resid_rms_K": 0.3480588165520501,
+      "resid_max_K": 3.175608355064469,
+      "bump_rel_rms": 0.009377083859560527,
+      "power_ratio": 1.0000931146830818,
+      "n_heated": 1647,
+      "n": 6814
+     }
+    },
+    "horvat": {
+     "primary": {
+      "dT_phoebe_max": 395.5208291884983,
+      "dT_spice_max": 396.7909188024105,
+      "resid_rms_K": 0.5361263413058058,
+      "resid_max_K": 4.898424709703249,
+      "bump_rel_rms": 0.009538477475608985,
+      "power_ratio": 1.0001685923741581,
+      "n_heated": 1676,
+      "n": 6814
+     },
+     "secondary": {
+      "dT_phoebe_max": 259.19970332306184,
+      "dT_spice_max": 260.062545363141,
+      "resid_rms_K": 0.34687674535886853,
+      "resid_max_K": 3.1664682017681116,
+      "bump_rel_rms": 0.009370802924454785,
+      "power_ratio": 1.000098204459549,
+      "n_heated": 1648,
+      "n": 6814
+     }
+    },
+    "phoebe_scheme_gap_K": {
+     "primary": 0.9648466895205274,
+     "secondary": 0.9159824645976187
+    },
+    "time": 0.15,
+    "separation": 4.0514484001486535
+   },
+   "quadrature 20000": {
+    "wilson": {
+     "primary": {
+      "dT_phoebe_max": 397.9333058604898,
+      "dT_spice_max": 398.324419931796,
+      "resid_rms_K": 0.26913219584235215,
+      "resid_max_K": 2.075863765747272,
+      "bump_rel_rms": 0.004769149041226833,
+      "power_ratio": 1.000145395225732,
+      "n_heated": 5813,
+      "n": 22634
+     },
+     "secondary": {
+      "dT_phoebe_max": 261.10305859134405,
+      "dT_spice_max": 261.36935821062525,
+      "resid_rms_K": 0.17401621669293013,
+      "resid_max_K": 1.356748725667785,
+      "bump_rel_rms": 0.004736114802856165,
+      "power_ratio": 1.0001276164262791,
+      "n_heated": 5699,
+      "n": 22634
+     }
+    },
+    "horvat": {
+     "primary": {
+      "dT_phoebe_max": 396.96748421691154,
+      "dT_spice_max": 397.35817859848703,
+      "resid_rms_K": 0.26846366246964715,
+      "resid_max_K": 2.0715460343180894,
+      "bump_rel_rms": 0.0047667207185725195,
+      "power_ratio": 1.0001461388395614,
+      "n_heated": 5813,
+      "n": 22634
+     },
+     "secondary": {
+      "dT_phoebe_max": 260.1860668921254,
+      "dT_spice_max": 260.45193698723233,
+      "resid_rms_K": 0.17338303209568043,
+      "resid_max_K": 1.3525894391013935,
+      "bump_rel_rms": 0.004733179834803219,
+      "power_ratio": 1.0001286860637055,
+      "n_heated": 5699,
+      "n": 22634
+     }
+    },
+    "phoebe_scheme_gap_K": {
+     "primary": 0.9658216435782379,
+     "secondary": 0.91699169921867
+    },
+    "time": 0.15,
+    "separation": 3.9987090281504405
+   }
+  }
+ },
+ "lc": {},
+ "settings": {
+  "frac_refl": {
+   "primary": 1.0,
+   "secondary": 0.6
+  },
+  "ld_bol": [
+   "logarithmic",
+   [
+    0.45,
+    0.2
+   ]
+  ],
+  "args": {
+   "part": "mesh",
+   "systems": [
+    "roche-hot-cool",
+    "roche-twins"
+   ],
+   "mesh_sizes": [
+    1500,
+    6000,
+    20000
+   ],
+   "lc_mesh": 1280,
+   "n_phase": 40,
+   "n_iterations": 8,
+   "n_wavelengths": 1500,
+   "chunk_size": 256,
+   "atm": [
+    "blackbody"
+   ],
+   "bundle": "mjablonska/TPayne-spice-harps-interp",
+   "revision": "v1.2.0",
+   "vmicro": 2.0,
+   "tag": "mesh_roche",
+   "out": "irradiation_out/roche"
+  }
+ }
+}

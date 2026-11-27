@@ -88,6 +88,13 @@ SYSTEMS = {
                       feh=0.0, period=3.0, incl=82.0, ecc=0.5, per0=120.0),
     "ecc-fgk": dict(m1=1.4, q=0.6, r1=1.5, r2=0.8, teff1=7200.0, teff2=4600.0,
                     feh=0.0, period=2.0, incl=80.0, ecc=0.3, per0=50.0),
+    # Tidally distorted (Roche) versions, mesh-level check only: SPICE then
+    # works on PHOEBE's own Roche triangles with true facet normals. P is
+    # shortened so the stars fill ~60-75% of their Roche lobes.
+    "roche-hot-cool": dict(m1=2.0, q=0.5, r1=1.6, r2=0.9, teff1=10000.0, teff2=5000.0,
+                           feh=0.0, period=0.55, incl=80.0, distortion="roche"),
+    "roche-twins": dict(m1=1.2, q=1.0, r1=1.3, r2=1.3, teff1=6500.0, teff2=6500.0,
+                        feh=0.0, period=0.6, incl=75.0, distortion="roche"),
 }
 ATM_SYSTEMS = ("fgk", "twins", "ecc-fgk")
 
@@ -108,7 +115,7 @@ def _phoebe():
 
 def build_system(system, n_mesh):
     """``build_bundle`` plus the eccentricity and argument of periastron."""
-    b = build_bundle(system, n_mesh, "sphere")
+    b = build_bundle(system, n_mesh, system.get("distortion", "sphere"))
     b.set_value("ecc@binary@component", system.get("ecc", 0.0))
     b.set_value("per0@binary@component", system.get("per0", 90.0))
     return b
@@ -377,6 +384,8 @@ def run_lc(args):
     results = {}
     for name in args.systems:
         system = SYSTEMS[name]
+        if system.get("distortion", "sphere") != "sphere":
+            raise SystemExit(f"{name}: light curves need SPICE icospheres; Roche systems are mesh-level only")
         if not blackbody and name not in ATM_SYSTEMS:
             raise SystemExit(f"{name} leaves the emulator grid when heated; use {ATM_SYSTEMS}")
         print(f"\n=== lc {name} n={args.lc_mesh} atm={args.atm} ===", flush=True)

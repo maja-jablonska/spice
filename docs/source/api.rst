@@ -327,13 +327,23 @@ Binaries and Orbits
 Irradiation (Reflection Effect)
 -------------------------------
 
+See :doc:`irradiation`.
+
 .. automodule:: spice.models.irradiation
+
+.. autoclass:: spice.models.irradiation.IrradiationSettings
 
 .. autofunction:: spice.models.irradiation.irradiate_binary
 
 .. autofunction:: spice.models.irradiation.mutual_irradiation
 
 .. autofunction:: spice.models.irradiation.solve_mutual_radiosity
+
+.. autofunction:: spice.models.irradiation.redistribute_absorbed
+
+.. autofunction:: spice.models.irradiation.scattered_light
+
+.. autofunction:: spice.models.irradiation.planck_sed
 
 .. autofunction:: spice.models.irradiation.irradiate_by_mesh
 
@@ -347,9 +357,47 @@ Irradiation (Reflection Effect)
 
 .. autofunction:: spice.models.irradiation.incident_flux_from_point_source
 
+.. autofunction:: spice.models.irradiation.coupling_matrix
+
+.. autofunction:: spice.models.irradiation.mesh_normals
+
+.. autofunction:: spice.models.irradiation.mesh_physical_areas
+
+.. autofunction:: spice.models.irradiation.fit_limb_darkening
+
+.. autofunction:: spice.models.irradiation.bolometric_limb_darkening
+
+.. autodata:: spice.models.irradiation.EDDINGTON_LD
+
 .. autofunction:: spice.models.irradiation.limb_darkening_profile
 
 .. autofunction:: spice.models.irradiation.limb_darkening_flux_integral
+
+
+Collector Swarms
+----------------
+
+.. automodule:: spice.models.swarm
+
+.. autoclass:: spice.models.swarm.Swarm
+
+.. autofunction:: spice.models.swarm.dyson_swarm
+
+.. autofunction:: spice.models.swarm.evaluate_swarm
+
+.. autofunction:: spice.models.swarm.occlude_by_swarm
+
+.. autofunction:: spice.models.swarm.swarm_transmission
+
+.. autofunction:: spice.models.swarm.swarm_temperatures
+
+.. autofunction:: spice.models.swarm.irradiate_by_swarm
+
+.. autofunction:: spice.models.swarm.swarm_observed_flux
+
+.. autofunction:: spice.models.swarm.swarm_visible_fractions
+
+.. autofunction:: spice.models.swarm.reflected_fraction
 
 
 PHOEBE Integration

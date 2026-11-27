@@ -469,7 +469,7 @@ def v_evaluate_orbit(binary: Binary, times: ArrayLike, n_neighbors1: int, n_neig
     )
 
 
-def evaluate_orbit(binary: Binary, time: ArrayLike) -> Tuple[Model, Model]:
+def evaluate_orbit(binary: Binary, time: ArrayLike, irradiation=None) -> Tuple[Model, Model]:
     """
     Evaluates the orbit of binary components at a specific time.
 
@@ -480,6 +480,10 @@ def evaluate_orbit(binary: Binary, time: ArrayLike) -> Tuple[Model, Model]:
         binary (Binary): The binary system to evaluate. Can be a general Binary or a PhoebeBinary.
         time (ArrayLike): Scalar time in **years**, on the same clock as the orbit's ``T`` and
             ``reference_time`` (see :func:`add_orbit`).
+        irradiation (IrradiationSettings, optional): Apply the reflection effect
+            (:func:`~spice.models.irradiation.mutual_irradiation`) to the
+            evaluated pair. The bodies are re-derived from the intrinsic models
+            at every call, so the heating never compounds.
 
     The number of occlusion neighbours searched per triangle is taken from the
     binary itself (``n_neighbours1`` / ``n_neighbours2``, set by :meth:`Binary.from_bodies`).
@@ -494,16 +498,20 @@ def evaluate_orbit(binary: Binary, time: ArrayLike) -> Tuple[Model, Model]:
         enabling efficient computation of the orbit evaluation.
     """
     if isinstance(binary, PhoebeBinary):
-        return PhoebeModel.construct(binary.phoebe_config, time, binary.parameter_labels, binary.parameter_values, Component.PRIMARY), \
+        pair = PhoebeModel.construct(binary.phoebe_config, time, binary.parameter_labels, binary.parameter_values, Component.PRIMARY), \
                PhoebeModel.construct(binary.phoebe_config, time, binary.parameter_labels, binary.parameter_values, Component.SECONDARY)
     else:
         warn_if_epoch_precision_lost(binary.P, time)
-        return _evaluate_orbit(binary, time, n_neighbors1=int(binary.n_neighbours1), n_neighbors2=int(binary.n_neighbours2),
+        pair = _evaluate_orbit(binary, time, n_neighbors1=int(binary.n_neighbours1), n_neighbors2=int(binary.n_neighbours2),
                                from_occluder1=bool(binary.occlusion_from_occluder1),
                                from_occluder2=bool(binary.occlusion_from_occluder2))
+    if irradiation is not None:
+        from spice.models.irradiation import apply_irradiation
+        pair = apply_irradiation(pair[0], pair[1], irradiation)
+    return pair
 
 
-def evaluate_orbit_at_times(binary: Binary, times: ArrayLike) -> Tuple[List[Model], List[Model]]:
+def evaluate_orbit_at_times(binary: Binary, times: ArrayLike, irradiation=None) -> Tuple[List[Model], List[Model]]:
     """Evaluates the orbit of binary components at multiple specific times.
 
     This function leverages vectorized computation to evaluate the positions and velocities of the binary components
@@ -518,6 +526,10 @@ def evaluate_orbit_at_times(binary: Binary, times: ArrayLike) -> Tuple[List[Mode
 
     The number of occlusion neighbours searched per triangle is taken from the
     binary itself (``n_neighbours1`` / ``n_neighbours2``, set by :meth:`Binary.from_bodies`).
+
+    ``irradiation`` (:class:`~spice.models.irradiation.IrradiationSettings`,
+    optional) heats every epoch with the reflection effect, as in
+    :func:`evaluate_orbit`.
 
     Returns:
         Tuple[List[Model], List[Model]]: A tuple containing lists of evaluated models for the primary and secondary 
@@ -539,6 +551,21 @@ def evaluate_orbit_at_times(binary: Binary, times: ArrayLike) -> Tuple[List[Mode
         if isinstance(binary, PhoebeBinary):
             result = [PhoebeModel.construct(binary.phoebe_config, t, binary.parameter_labels, binary.parameter_values, Component.PRIMARY) for t in times], \
                      [PhoebeModel.construct(binary.phoebe_config, t, binary.parameter_labels, binary.parameter_values, Component.SECONDARY) for t in times]
+            if irradiation is not None:
+                from spice.models.irradiation import apply_irradiation
+                pairs = [apply_irradiation(a, b, irradiation) for a, b in zip(*result)]
+                result = [p[0] for p in pairs], [p[1] for p in pairs]
+        elif irradiation is not None:
+            from spice.models.irradiation import apply_irradiation_stacked
+            stacked = v_evaluate_orbit_stacked(binary, jnp.asarray(times),
+                                               n_neighbors1=int(binary.n_neighbours1),
+                                               n_neighbors2=int(binary.n_neighbours2),
+                                               from_occluder1=bool(binary.occlusion_from_occluder1),
+                                               from_occluder2=bool(binary.occlusion_from_occluder2))
+            heated = apply_irradiation_stacked(stacked[0], stacked[1], irradiation)
+            n_t = len(times)
+            result = tuple([jax.tree_util.tree_map(lambda x, k=k: x[k], body) for k in range(n_t)]
+                           for body in heated)
         else:
             result = v_evaluate_orbit(binary, times, n_neighbors1=int(binary.n_neighbours1), n_neighbors2=int(binary.n_neighbours2),
                                       from_occluder1=bool(binary.occlusion_from_occluder1),
@@ -546,7 +573,7 @@ def evaluate_orbit_at_times(binary: Binary, times: ArrayLike) -> Tuple[List[Mode
     return result
 
 
-def evaluate_orbit_at_times_stacked(binary: Binary, times: ArrayLike) -> Tuple[Model, Model]:
+def evaluate_orbit_at_times_stacked(binary: Binary, times: ArrayLike, irradiation=None) -> Tuple[Model, Model]:
     """Evaluate the orbit at multiple times, returning stacked-pytree models.
 
     Same as :func:`evaluate_orbit_at_times` but returns a pair of ``Model``
@@ -558,6 +585,10 @@ def evaluate_orbit_at_times_stacked(binary: Binary, times: ArrayLike) -> Tuple[M
 
     Not supported for :class:`PhoebeBinary` (PHOEBE meshes are constructed
     per-time and don't share a uniform stacked layout).
+
+    ``irradiation`` (:class:`~spice.models.irradiation.IrradiationSettings`,
+    optional) heats every epoch with the reflection effect, one epoch at a
+    time (``lax.map``) so memory stays that of a single epoch.
     """
     if isinstance(binary, PhoebeBinary):
         raise NotImplementedError(
@@ -571,10 +602,14 @@ def evaluate_orbit_at_times_stacked(binary: Binary, times: ArrayLike) -> Tuple[M
         f"Evaluating binary orbit at {n} time steps (stacked)",
         "Binary orbit evaluated in {elapsed:.1f} s",
     ):
-        return v_evaluate_orbit_stacked(
+        stacked = v_evaluate_orbit_stacked(
             binary, times,
             n_neighbors1=int(binary.n_neighbours1),
             n_neighbors2=int(binary.n_neighbours2),
             from_occluder1=bool(binary.occlusion_from_occluder1),
             from_occluder2=bool(binary.occlusion_from_occluder2),
         )
+    if irradiation is not None:
+        from spice.models.irradiation import apply_irradiation_stacked
+        stacked = apply_irradiation_stacked(stacked[0], stacked[1], irradiation)
+    return stacked
