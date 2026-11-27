@@ -292,3 +292,97 @@ def test_swarm_flux_gradient_wrt_panel_size_is_finite(star):
     g = float(jax.grad(ir)(0.3))
     assert np.isfinite(g)
     assert g == pytest.approx((float(ir(0.3 + 1e-5)) - float(ir(0.3 - 1e-5))) / 2e-5, rel=1e-5)
+
+
+# --- coupling matrix, redistribution, pipeline, scattering, LD fits -----------
+
+from spice.models import (EDDINGTON_LD, IrradiationSettings, fit_limb_darkening,  # noqa: E402
+                          planck_sed, redistribute_absorbed, scattered_light)
+
+
+def test_precomputed_coupling_matches_matrix_free():
+    a, b = _pair(sep=3.5)
+    for refl in ("wilson", "horvat"):
+        kw = dict(ld_law1="logarithmic", ld_coeffs1=(0.45, 0.2), reflection=refl, albedo2=0.3)
+        x = mutual_irradiation(a, b, 0, precompute=False, **kw)
+        y = mutual_irradiation(a, b, 0, precompute=True, **kw)
+        for p, q in zip(x, y):
+            np.testing.assert_allclose(np.asarray(p.parameters), np.asarray(q.parameters), rtol=1e-12)
+
+
+@pytest.mark.parametrize("fractions", [(1.0, 0.0), (0.0, 1.0), (0.3, 0.5)])
+def test_redistribution_conserves_power(fractions):
+    rng = np.random.default_rng(1)
+    pts = rng.normal(size=(500, 3))
+    pts /= np.linalg.norm(pts, axis=1, keepdims=True)
+    areas = jnp.asarray(rng.uniform(0.5, 1.5, 500))
+    absorbed = jnp.asarray(np.clip(pts[:, 0], 0, None) * 1e9)
+    out = redistribute_absorbed(absorbed, areas, jnp.asarray(pts), jnp.zeros(3), jnp.array([0., 0., 1.]),
+                                *fractions, n_bands=16)
+    assert float(jnp.sum(areas * out)) == pytest.approx(float(jnp.sum(areas * absorbed)), rel=1e-12)
+    if fractions == (1.0, 0.0):
+        np.testing.assert_allclose(np.asarray(out), float(out[0]), rtol=1e-12)
+
+
+def test_horizontal_redistribution_keeps_latitude_structure():
+    a, b = _pair(sep=3.5)
+    # Heat arriving along +z, latitude measured about z: horizontal spreading
+    # keeps the substellar pole hot but makes each latitude band isothermal.
+    b = b._replace(rotation_axis=jnp.array([0., 0., 1.]))
+    _, h2 = mutual_irradiation(a, b, 0, redistribution2=(0.0, 1.0), n_bands=8)
+    t = np.asarray(h2.parameters[:, 0])
+    z = np.asarray(b.d_centers[:, 2]) / 1.0
+    band = np.clip(np.floor(0.5 * (z + 1) * 8), 0, 7).astype(int)
+    for k in range(8):
+        assert np.ptp(t[band == k]) < 1e-6
+    assert t[band == 0].mean() > t[band == 7].mean()  # facing (-z) side of b is band 0
+
+
+def test_irradiation_settings_in_orbit_functions():
+    from spice.models.binary import (Binary, add_orbit, evaluate_orbit, evaluate_orbit_at_times,
+                                     evaluate_orbit_at_times_stacked)
+    a = IcosphereModel.construct(320, 1.5, 2.0, [9000.], ["Teff"])
+    b = IcosphereModel.construct(320, 1.0, 0.8, [4500.], ["Teff"])
+    binary = add_orbit(Binary.from_bodies(a, b), P=1.0 / 365.25, ecc=0.0, T=0.0, i=jnp.pi / 2,
+                       omega=0.0, Omega=0.0, mean_anomaly=0.0, reference_time=0.0,
+                       vgamma=0.0, orbit_resolution_points=200)
+    settings = IrradiationSettings(teff_index1=0, albedo2=0.4)
+    times = jnp.array([0.3, 0.55]) / 365.25
+    ref = [irradiate_binary(*evaluate_orbit(binary, t), 0, albedo2=0.4) for t in times]
+    one = evaluate_orbit(binary, times[0], irradiation=settings)
+    lists = evaluate_orbit_at_times(binary, times, irradiation=settings)
+    stacked = evaluate_orbit_at_times_stacked(binary, times, irradiation=settings)
+    for k in range(2):
+        expected = np.asarray(ref[k][1].parameters)
+        np.testing.assert_allclose(np.asarray(lists[1][k].parameters), expected, rtol=1e-10)
+        np.testing.assert_allclose(np.asarray(stacked[1].parameters[k]), expected, rtol=1e-10)
+    np.testing.assert_allclose(np.asarray(one[1].parameters), np.asarray(ref[0][1].parameters), rtol=1e-10)
+
+
+def test_planck_sed_integrates_to_one():
+    wl = np.logspace(2.0, 6.5, 400001)
+    for t in (3000.0, 6000.0, 20000.0):
+        assert np.trapezoid(np.asarray(planck_sed(jnp.log10(wl), t)), wl) == pytest.approx(1.0, rel=1e-4)
+
+
+def test_scattered_light_of_a_face_on_lambert_disc():
+    # A flat-on companion lit head-on: observed scattered flux is
+    # albedo * F_inc * (projected area) / pi, diluted like simulate_observed_flux.
+    from spice.models.mesh_view import get_mesh_view
+    b = get_mesh_view(IcosphereModel.construct(1280, 1.0, 0.8, [4500.], ["Teff"]), jnp.array([0., 0., 1.]))
+    f_inc = jnp.full(b.parameters.shape[0], 1e9)
+    lw = jnp.log10(jnp.array([5000.0]))
+    sed = jnp.array([1.0])
+    out = scattered_light(lw, b, f_inc, sed, 0.5, distance=10.0)
+    expected = 0.5 * 1e9 * float(jnp.sum(b.visible_cast_areas)) / np.pi * 5.08326693599739e-16 / 100.0
+    assert float(out[0, 0]) == pytest.approx(expected, rel=1e-12)
+    assert float(jnp.sum(b.visible_cast_areas)) == pytest.approx(np.pi, rel=5e-3)
+
+
+def test_fit_limb_darkening_recovers_coefficients():
+    mu = jnp.linspace(0.01, 1.0, 200)
+    for law, coeffs in LD_CASES[1:]:
+        fitted = fit_limb_darkening(mu, limb_darkening_profile(mu, law, coeffs), law)
+        np.testing.assert_allclose(fitted[1], coeffs, atol=1e-8)
+    law, coeffs = fit_limb_darkening(mu, (2 + 3 * mu) / 5, "linear")
+    assert law == EDDINGTON_LD[0] and coeffs[0] == pytest.approx(EDDINGTON_LD[1][0], abs=1e-10)

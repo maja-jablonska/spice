@@ -1,0 +1,29 @@
+#!/bin/bash
+#PBS -N irr_demos
+#PBS -P dg97
+#PBS -q gpursaa
+#PBS -l ncpus=14
+#PBS -l ngpus=1
+#PBS -l mem=120GB
+#PBS -l walltime=04:00:00
+#PBS -l storage=scratch/y89+gdata/y89
+#PBS -l wd
+#PBS -j oe
+# Irradiation showcase demos: (1) irradiated F+K spectra with the MARCS emulator v1.2.0,
+# (2) gradient fit of albedo + inclination of an sdB+dM light curve.
+# No PBS commands in here. Submit from /scratch/y89/mj8805/irrad_cmp.
+W=/scratch/y89/mj8805/irrad_cmp
+cd $W
+export PYTHONPATH=$W/spice_src
+export JAX_PLATFORMS=cuda,cpu XLA_PYTHON_CLIENT_PREALLOCATE=false XLA_PYTHON_CLIENT_MEM_FRACTION=0.8
+PY=/scratch/y89/mj8805/phoebe_v110/venv/bin/python
+BUNDLE=/scratch/y89/mj8805/emu_train/interp_t02_v2/smooth_wings/ft_pen1z/bundle_released  # v1.2.0
+mkdir -p out logs
+nvidia-smi -L
+echo "$(date +%T) start spectra"
+$PY demos/irradiated_spectra.py --bundle $BUNDLE --n-mesh 5120 --n-phases 24 --out out/demo_spectra \
+  > logs/demo_spectra.log 2>&1 && echo "$(date +%T) ok    spectra" || echo "$(date +%T) FAIL  spectra"
+echo "$(date +%T) start fit"
+$PY demos/fit_reflection.py --n-mesh 1280 --n-epochs 40 --n-wavelengths 300 --out out/demo_fit \
+  > logs/demo_fit.log 2>&1 && echo "$(date +%T) ok    fit" || echo "$(date +%T) FAIL  fit"
+echo "$(date +%T) all done"

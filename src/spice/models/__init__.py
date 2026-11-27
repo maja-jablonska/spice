@@ -29,6 +29,13 @@ _lazy_imports = {
     "apply_incident_flux": ".irradiation",
     "mutual_irradiation": ".irradiation",
     "irradiate_binary": ".irradiation",
+    "IrradiationSettings": ".irradiation",
+    "scattered_light": ".irradiation",
+    "planck_sed": ".irradiation",
+    "redistribute_absorbed": ".irradiation",
+    "fit_limb_darkening": ".irradiation",
+    "bolometric_limb_darkening": ".irradiation",
+    "EDDINGTON_LD": ".irradiation",
     # swarm.py
     "Swarm": ".swarm",
     "dyson_swarm": ".swarm",
