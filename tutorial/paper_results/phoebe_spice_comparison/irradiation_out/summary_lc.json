@@ -1,0 +1,114 @@
+{
+ "mesh": {},
+ "lc": {
+  "hot-cool": {
+   "wilson Johnson:V": {
+    "refl_amp_phoebe_mmag": 12.00374250917946,
+    "refl_amp_spice_mmag": 12.060242626776185,
+    "resid_rms_mmag": 0.022210928618428594,
+    "resid_max_mmag": 0.051454924130833746
+   },
+   "wilson Johnson:B": {
+    "refl_amp_phoebe_mmag": 8.905765003561328,
+    "refl_amp_spice_mmag": 8.948059557406518,
+    "resid_rms_mmag": 0.01652023427434613,
+    "resid_max_mmag": 0.03832838853790044
+   },
+   "horvat Johnson:V": {
+    "refl_amp_phoebe_mmag": 12.002205998513205,
+    "refl_amp_spice_mmag": 12.058702872848048,
+    "resid_rms_mmag": 0.02221611130737337,
+    "resid_max_mmag": 0.05144802206724641
+   },
+   "horvat Johnson:B": {
+    "refl_amp_phoebe_mmag": 8.904542369151613,
+    "refl_amp_spice_mmag": 8.9468366391805,
+    "resid_rms_mmag": 0.016523058149937177,
+    "resid_max_mmag": 0.038323568543052744
+   }
+  },
+  "sdb-dm": {
+   "wilson Johnson:V": {
+    "refl_amp_phoebe_mmag": 117.80621576102135,
+    "refl_amp_spice_mmag": 118.19031898452525,
+    "resid_rms_mmag": 0.19764387977609052,
+    "resid_max_mmag": 0.42745701255153534
+   },
+   "wilson Johnson:B": {
+    "refl_amp_phoebe_mmag": 89.64983225259715,
+    "refl_amp_spice_mmag": 89.957396996454,
+    "resid_rms_mmag": 0.15456533908177536,
+    "resid_max_mmag": 0.332044983007318
+   },
+   "horvat Johnson:V": {
+    "refl_amp_phoebe_mmag": 117.80885314654199,
+    "refl_amp_spice_mmag": 118.19298515513754,
+    "resid_rms_mmag": 0.19764134518617496,
+    "resid_max_mmag": 0.42742696640729605
+   },
+   "horvat Johnson:B": {
+    "refl_amp_phoebe_mmag": 89.65396620923372,
+    "refl_amp_spice_mmag": 89.9615671638978,
+    "resid_rms_mmag": 0.15456358406117054,
+    "resid_max_mmag": 0.33201752007894214
+   }
+  },
+  "twins": {
+   "wilson Johnson:V": {
+    "refl_amp_phoebe_mmag": 9.875649997319158,
+    "refl_amp_spice_mmag": 9.969941275982386,
+    "resid_rms_mmag": 0.034211687595458604,
+    "resid_max_mmag": 0.06711952887705763
+   },
+   "wilson Johnson:B": {
+    "refl_amp_phoebe_mmag": 12.118315630772258,
+    "refl_amp_spice_mmag": 12.233856095681173,
+    "resid_rms_mmag": 0.04190479845997797,
+    "resid_max_mmag": 0.08212250923333997
+   },
+   "horvat Johnson:V": {
+    "refl_amp_phoebe_mmag": 9.868912195379664,
+    "refl_amp_spice_mmag": 9.963104814788792,
+    "resid_rms_mmag": 0.03416564689819899,
+    "resid_max_mmag": 0.06703369964222716
+   },
+   "horvat Johnson:B": {
+    "refl_amp_phoebe_mmag": 12.1100041691804,
+    "refl_amp_spice_mmag": 12.225423291278403,
+    "resid_rms_mmag": 0.04184827321261933,
+    "resid_max_mmag": 0.08201713332534055
+   }
+  }
+ },
+ "settings": {
+  "frac_refl": {
+   "primary": 1.0,
+   "secondary": 0.6
+  },
+  "ld_bol": [
+   "logarithmic",
+   [
+    0.45,
+    0.2
+   ]
+  ],
+  "args": {
+   "part": "lc",
+   "systems": [
+    "hot-cool",
+    "sdb-dm",
+    "twins"
+   ],
+   "mesh_sizes": [
+    1500,
+    6000
+   ],
+   "lc_mesh": 1280,
+   "n_phase": 40,
+   "n_iterations": 5,
+   "n_wavelengths": 1500,
+   "chunk_size": 256,
+   "out": "/Users/mjablons/code/spice/tutorial/paper_results/phoebe_spice_comparison/irradiation_out"
+  }
+ }
+}

@@ -324,6 +324,34 @@ Binaries and Orbits
 .. autofunction:: spice.models.orbit_utils.warn_if_epoch_precision_lost
 
 
+Irradiation (Reflection Effect)
+-------------------------------
+
+.. automodule:: spice.models.irradiation
+
+.. autofunction:: spice.models.irradiation.irradiate_binary
+
+.. autofunction:: spice.models.irradiation.mutual_irradiation
+
+.. autofunction:: spice.models.irradiation.solve_mutual_radiosity
+
+.. autofunction:: spice.models.irradiation.irradiate_by_mesh
+
+.. autofunction:: spice.models.irradiation.irradiate_by_emitters
+
+.. autofunction:: spice.models.irradiation.irradiate_by_point_source
+
+.. autofunction:: spice.models.irradiation.apply_incident_flux
+
+.. autofunction:: spice.models.irradiation.incident_flux_from_emitters
+
+.. autofunction:: spice.models.irradiation.incident_flux_from_point_source
+
+.. autofunction:: spice.models.irradiation.limb_darkening_profile
+
+.. autofunction:: spice.models.irradiation.limb_darkening_flux_integral
+
+
 PHOEBE Integration
 ------------------
 
