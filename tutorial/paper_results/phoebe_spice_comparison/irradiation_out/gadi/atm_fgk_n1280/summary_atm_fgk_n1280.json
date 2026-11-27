@@ -1,0 +1,144 @@
+{
+ "mesh": {},
+ "lc": {
+  "fgk": {
+   "ck2004 none Johnson:V": {
+    "noirr_resid_rms_mmag": 0.12864405481232868,
+    "noirr_resid_max_mmag": 0.2556569442531327
+   },
+   "ck2004 wilson Johnson:V": {
+    "refl_amp_phoebe_mmag": 10.270932053074944,
+    "refl_amp_spice_mmag": 9.987318489240948,
+    "resid_rms_mmag": 0.2498524952699667,
+    "resid_max_mmag": 0.3974071945833657
+   },
+   "ck2004 horvat Johnson:V": {
+    "refl_amp_phoebe_mmag": 10.268548484440032,
+    "refl_amp_spice_mmag": 9.98452185453047,
+    "resid_rms_mmag": 0.2503446355957261,
+    "resid_max_mmag": 0.40431988745481817
+   },
+   "ck2004 none Stromgren:b": {
+    "noirr_resid_rms_mmag": 0.27692249389659923,
+    "noirr_resid_max_mmag": 1.1017882716478198
+   },
+   "ck2004 wilson Stromgren:b": {
+    "refl_amp_phoebe_mmag": 8.8833832150641,
+    "refl_amp_spice_mmag": 8.508662503338371,
+    "resid_rms_mmag": 0.29789499367871214,
+    "resid_max_mmag": 0.4491504657551104
+   },
+   "ck2004 horvat Stromgren:b": {
+    "refl_amp_phoebe_mmag": 8.881305978832188,
+    "refl_amp_spice_mmag": 8.506229714058122,
+    "resid_rms_mmag": 0.29850325989120907,
+    "resid_max_mmag": 0.4584758937795641
+   },
+   "ck2004 none Stromgren:y": {
+    "noirr_resid_rms_mmag": 0.12678908148034226,
+    "noirr_resid_max_mmag": 0.35639113984507276
+   },
+   "ck2004 wilson Stromgren:y": {
+    "refl_amp_phoebe_mmag": 10.27602074993439,
+    "refl_amp_spice_mmag": 9.981519566405694,
+    "resid_rms_mmag": 0.25462418363105704,
+    "resid_max_mmag": 0.4015492066038462
+   },
+   "ck2004 horvat Stromgren:y": {
+    "refl_amp_phoebe_mmag": 10.273663496839447,
+    "refl_amp_spice_mmag": 9.978753106544502,
+    "resid_rms_mmag": 0.2550892113491629,
+    "resid_max_mmag": 0.4081744306851931
+   },
+   "phoenix none Johnson:V": {
+    "noirr_resid_rms_mmag": 0.34027370060215456,
+    "noirr_resid_max_mmag": 1.0456221580679994
+   },
+   "phoenix wilson Johnson:V": {
+    "refl_amp_phoebe_mmag": 9.85185478738515,
+    "refl_amp_spice_mmag": 9.987318489240948,
+    "resid_rms_mmag": 0.4726888786188075,
+    "resid_max_mmag": 0.9118835399490877
+   },
+   "phoenix horvat Johnson:V": {
+    "refl_amp_phoebe_mmag": 9.849565612192634,
+    "refl_amp_spice_mmag": 9.98452185453047,
+    "resid_rms_mmag": 0.4715033589923657,
+    "resid_max_mmag": 0.9105987084083722
+   },
+   "phoenix none Stromgren:b": {
+    "noirr_resid_rms_mmag": 0.4105647763908387,
+    "noirr_resid_max_mmag": 1.1389295543413027
+   },
+   "phoenix wilson Stromgren:b": {
+    "refl_amp_phoebe_mmag": 8.40977107423413,
+    "refl_amp_spice_mmag": 8.508662503338371,
+    "resid_rms_mmag": 0.5482728334651272,
+    "resid_max_mmag": 1.0555745696443353
+   },
+   "phoenix horvat Stromgren:b": {
+    "refl_amp_phoebe_mmag": 8.407766920591087,
+    "refl_amp_spice_mmag": 8.506229714058122,
+    "resid_rms_mmag": 0.5469439479958783,
+    "resid_max_mmag": 1.0541951205027544
+   },
+   "phoenix none Stromgren:y": {
+    "noirr_resid_rms_mmag": 0.33658209068621653,
+    "noirr_resid_max_mmag": 1.0429981420966215
+   },
+   "phoenix wilson Stromgren:y": {
+    "refl_amp_phoebe_mmag": 9.787097442227832,
+    "refl_amp_spice_mmag": 9.981519566405694,
+    "resid_rms_mmag": 0.47556742468404617,
+    "resid_max_mmag": 0.9066750345994024
+   },
+   "phoenix horvat Stromgren:y": {
+    "refl_amp_phoebe_mmag": 9.784856710766121,
+    "refl_amp_spice_mmag": 9.978753106544502,
+    "resid_rms_mmag": 0.47440055193524794,
+    "resid_max_mmag": 0.9052063864096738
+   },
+   "spice_t_max": {
+    "wilson": 7214.884567716038,
+    "horvat": 7214.78558825563
+   }
+  }
+ },
+ "settings": {
+  "frac_refl": {
+   "primary": 1.0,
+   "secondary": 0.6
+  },
+  "ld_bol": [
+   "logarithmic",
+   [
+    0.45,
+    0.2
+   ]
+  ],
+  "args": {
+   "part": "lc",
+   "systems": [
+    "fgk"
+   ],
+   "mesh_sizes": [
+    1500,
+    6000
+   ],
+   "lc_mesh": 1280,
+   "n_phase": 40,
+   "n_iterations": 8,
+   "n_wavelengths": 1500,
+   "chunk_size": 256,
+   "atm": [
+    "ck2004",
+    "phoenix"
+   ],
+   "bundle": "/scratch/y89/mj8805/emu_train/interp_t02_v2/smooth_wings/ft_pen1z/bundle_released",
+   "revision": "v1.2.0",
+   "vmicro": 2.0,
+   "tag": "atm_fgk_n1280",
+   "out": "out/atm_fgk_n1280"
+  }
+ }
+}
