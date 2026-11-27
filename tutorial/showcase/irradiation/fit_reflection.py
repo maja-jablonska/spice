@@ -23,8 +23,8 @@ def build(args):
     import jax
     import jax.numpy as jnp
     from spice.models import IcosphereModel, Binary, IrradiationSettings, EDDINGTON_LD
-    from spice.models.binary import add_orbit, v_evaluate_orbit_stacked
-    from spice.models.irradiation import apply_irradiation_stacked
+    from spice.models.binary import add_orbit, _evaluate_orbit
+    from spice.models.irradiation import apply_irradiation
     from spice.models.mesh_view import get_mesh_view
     from spice.spectrum import Blackbody, simulate_observed_flux
     from spice.spectrum.filter import JohnsonCousinsB, JohnsonCousinsV
@@ -47,24 +47,30 @@ def build(args):
     log_wl = jnp.log10(wavelengths)
     bands = {"V": JohnsonCousinsV(), "B": JohnsonCousinsB()}
 
+    def mags(pair):
+        p1, p2 = pair
+        f = (simulate_observed_flux(bb.intensity, p1, log_wl, disable_doppler_shift=True)[:, 0]
+             + simulate_observed_flux(bb.intensity, p2, log_wl, disable_doppler_shift=True)[:, 0])
+        return jnp.stack([AB_passband_luminosity(flt, wavelengths, f) for flt in bands.values()])
+
+    # One epoch end to end (orbit, occlusion, radiosity, synthesis), checkpointed:
+    # the backward pass recomputes each epoch instead of storing every epoch's
+    # intermediates (coupling matrices, occlusion buffers), which for 40
+    # epochs at 1280 faces would need ~70 GB.
+    @jax.checkpoint
+    def epoch(binary, settings_albedo2, t):
+        settings = IrradiationSettings(teff_index1=0, albedo1=0.0, albedo2=settings_albedo2,
+                                       ld_law1=EDDINGTON_LD[0], ld_coeffs1=EDDINGTON_LD[1],
+                                       n_iterations=4)
+        b1, b2 = _evaluate_orbit(binary, t, **static)
+        return mags(apply_irradiation(b1, b2, settings))
+
     def light_curves(theta):
         albedo2, incl_deg = theta[0], theta[1]
         binary = add_orbit(bodies, P=period, ecc=0.0, T=0.0, i=jnp.deg2rad(incl_deg),
                            omega=0.0, Omega=0.0, mean_anomaly=0.0, reference_time=0.0,
                            vgamma=0.0, orbit_resolution_points=args.n_orbit)
-        settings = IrradiationSettings(teff_index1=0, albedo1=0.0, albedo2=albedo2,
-                                       ld_law1=EDDINGTON_LD[0], ld_coeffs1=EDDINGTON_LD[1],
-                                       n_iterations=4)
-        b1, b2 = v_evaluate_orbit_stacked(binary, times, **static)
-        b1, b2 = apply_irradiation_stacked(b1, b2, settings)
-
-        def mags(pair):
-            p1, p2 = pair
-            f = (simulate_observed_flux(bb.intensity, p1, log_wl, disable_doppler_shift=True)[:, 0]
-                 + simulate_observed_flux(bb.intensity, p2, log_wl, disable_doppler_shift=True)[:, 0])
-            return jnp.stack([AB_passband_luminosity(flt, wavelengths, f) for flt in bands.values()])
-
-        return jax.lax.map(mags, (b1, b2))            # (n_epochs, n_bands)
+        return jax.lax.map(lambda t: epoch(binary, albedo2, t), times)   # (n_epochs, n_bands)
 
     return light_curves, times, period, list(bands)
 
