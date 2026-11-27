@@ -35,3 +35,13 @@ SOLAR_RAD_KM = 6.957e5       # km
 
 # -- Time -------------------------------------------------------------------
 DAY_TO_S = 86400.0           # s
+
+# -- Stefan-Boltzmann constant ---------------------------------------------
+SIGMA_SB_CGS = 5.670374419e-5          # erg s^-1 cm^-2 K^-4 (exact, 2019 SI)
+
+# -- Astronomical unit ------------------------------------------------------
+AU_CM = 1.495978707e13                 # cm (IAU 2012, exact)
+AU_RSUN = AU_CM / SOLAR_RAD_CM         # ~215.03 R_sun
+
+# -- Parsec in solar radii (sets the (R_sun/pc)^2 flux dilution) -----------
+PC_CM = 3.0856775814913673e18          # cm

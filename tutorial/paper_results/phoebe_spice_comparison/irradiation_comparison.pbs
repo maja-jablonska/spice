@@ -1,0 +1,49 @@
+#!/bin/bash
+#PBS -N irrad_cmp
+#PBS -P dg97
+#PBS -q gpursaa
+#PBS -l ncpus=14
+#PBS -l ngpus=1
+#PBS -l mem=120GB
+#PBS -l walltime=08:00:00
+#PBS -l storage=scratch/y89+gdata/y89
+#PBS -l wd
+#PBS -j oe
+# SPICE irradiation vs PHOEBE (irradiation_comparison.py). WAVE (qsub -v) picks the task list:
+#   A  blackbody light curves at 20480 elements, circular systems
+#   B  eccentric systems: mesh-level check (peri/apastron) + blackbody LCs at 1280/5120/20480
+#   C  blackbody light curves at 5120 elements, circular systems
+#   D  MARCS emulator v1.2.0 vs PHOEBE ck2004 + phoenix, 1280 and 5120 elements
+# One process per (system, mesh) into out/<tag>/, so a failure loses one run only.
+# No PBS commands in here. Submit from /scratch/y89/mj8805/irrad_cmp.
+W=/scratch/y89/mj8805/irrad_cmp
+cd $W
+export PYTHONPATH=$W/spice_src
+export PHOEBE_PBDIR=/scratch/y89/mj8805/phoebe_v110/passbands PHOEBE_ENABLE_ONLINE_PASSBANDS=FALSE
+export JAX_PLATFORMS=cuda,cpu XLA_PYTHON_CLIENT_PREALLOCATE=false XLA_PYTHON_CLIENT_MEM_FRACTION=0.8
+PY=/scratch/y89/mj8805/phoebe_v110/venv/bin/python
+BUNDLE=/scratch/y89/mj8805/emu_train/interp_t02_v2/smooth_wings/ft_pen1z/bundle_released  # v1.2.0
+mkdir -p out logs
+nvidia-smi -L
+
+run() { # tag, then script arguments
+  local tag=$1; shift
+  echo "$(date +%T) start $tag"
+  $PY irradiation_comparison.py "$@" --tag $tag --out out/$tag > logs/$tag.log 2>&1 \
+    && echo "$(date +%T) ok    $tag" || echo "$(date +%T) FAIL  $tag (see logs/$tag.log)"
+}
+lc_bb() { run bb_$1_n$2 --part lc --systems $1 --lc-mesh $2 --n-phase ${3:-40}; }
+lc_atm() { run atm_$1_n$2 --part lc --systems $1 --lc-mesh $2 --n-phase ${3:-40} \
+             --atm ck2004 phoenix --bundle $BUNDLE --n-wavelengths 1500; }
+
+case $WAVE in
+  A) for s in hot-cool sdb-dm twins; do lc_bb $s 20480; done ;;
+  B) run mesh_ecc --part mesh --systems ecc-hot-cool ecc-twins --mesh-sizes 1500 6000 20000
+     for n in 1280 5120 20480; do for s in ecc-hot-cool ecc-twins; do lc_bb $s $n 60; done; done ;;
+  C) for s in hot-cool sdb-dm twins; do lc_bb $s 5120; done ;;
+  D) for n in 1280 5120; do
+       lc_atm fgk $n; lc_atm twins $n; lc_atm ecc-fgk $n 60
+     done ;;
+  *) echo "unknown WAVE=$WAVE"; exit 1 ;;
+esac
+echo "$(date +%T) all done"

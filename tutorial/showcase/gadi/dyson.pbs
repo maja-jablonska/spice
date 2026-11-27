@@ -1,0 +1,32 @@
+#!/bin/bash
+#PBS -P y89
+#PBS -q gpuvolta
+#PBS -l ncpus=12
+#PBS -l ngpus=1
+#PBS -l mem=96GB
+#PBS -l walltime=03:00:00
+#PBS -l storage=scratch/y89+gdata/y89
+#PBS -l wd
+#PBS -j oe
+# s12_dyson_swarm (Boyajian's star + Dyson swarm): --quick smoke pass, then the full run if it succeeded.
+# Self-contained tree under /scratch/y89/mj8805/dyson (src = branch dyson-irradiation-occlusion).
+# V100 is fine here: no cuDNN convolutions in this script. No PBS commands in here.
+set -u
+ROOT=/scratch/y89/mj8805/dyson
+export PYTHONPATH=$ROOT/src
+export SPICE_HARPS_BUNDLE=/scratch/y89/mj8805/emu_train/interp_t02_v2/smooth_wings/ft_pen1z/bundle_released
+export ASTRO_EMU_CACHE_DIR=$ROOT/cache MPLCONFIGDIR=$ROOT/cache/mpl
+export JAX_ENABLE_X64=1 JAX_DEFAULT_MATMUL_PRECISION=highest XLA_PYTHON_CLIENT_PREALLOCATE=false JAX_PLATFORMS=cuda,cpu
+PY=/g/data/y89/mj8805/miniforge/envs/aemu2/bin/python
+grep -q be34b85ed6ca3b079b69fa6af80b02e602f0ec3436b26b78ff3bf679905d9b4f $SPICE_HARPS_BUNDLE/bundle_integrity.json || { echo "bundle is not v1.2.0"; exit 1; }
+nvidia-smi -L
+cd $ROOT/tutorial/showcase
+echo "===== quick $(date +%T)"
+$PY -u s12_dyson_swarm.py --out $ROOT/out_quick/s12_dyson_swarm --quick || { echo "!!!!! quick FAILED"; exit 1; }
+echo "===== full $(date +%T)"
+t0=$(date +%s)
+$PY -u s12_dyson_swarm.py --out $ROOT/out/s12_dyson_swarm; rc=$?
+echo "===== full took $(( $(date +%s) - t0 )) s, exit $rc"
+du -sh $ROOT/out/s12_dyson_swarm
+echo "===== DONE (exit $rc) ====="
+exit $rc
