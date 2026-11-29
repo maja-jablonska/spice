@@ -1,0 +1,20 @@
+#!/bin/bash
+#PBS -N irr_fitstudy
+#PBS -P dg97
+#PBS -q gpursaa
+#PBS -l ncpus=14
+#PBS -l ngpus=1
+#PBS -l mem=120GB
+#PBS -l walltime=04:00:00
+#PBS -l storage=scratch/y89+gdata/y89
+#PBS -l wd
+#PBS -j oe
+# Bias / error-bar study of the sdB+dM gradient fit (fit_reflection_study.py). No PBS commands in here.
+W=/scratch/y89/mj8805/irrad_cmp
+cd $W/demos
+export PYTHONPATH=$W/spice_src:$W/demos
+export JAX_PLATFORMS=cuda,cpu XLA_PYTHON_CLIENT_PREALLOCATE=false XLA_PYTHON_CLIENT_MEM_FRACTION=0.8
+PY=/scratch/y89/mj8805/phoebe_v110/venv/bin/python
+nvidia-smi -L
+$PY fit_reflection_study.py --n-mesh 1280 --n-epochs 40 --n-seeds 30 --out $W/out/fit_study > $W/logs/fit_study.log 2>&1 \
+  && echo "$(date +%T) ok" || echo "$(date +%T) FAIL"
