@@ -1,0 +1,21 @@
+#!/bin/bash
+#PBS -N irr_energy
+#PBS -P dg97
+#PBS -q gpursaa
+#PBS -l ncpus=14
+#PBS -l ngpus=1
+#PBS -l mem=60GB
+#PBS -l walltime=02:00:00
+#PBS -l storage=scratch/y89+gdata/y89
+#PBS -l wd
+#PBS -j oe
+# Energy budget of an irradiated pair (energy_budget.py). No PBS commands in here.
+W=/scratch/y89/mj8805/irrad_cmp
+cd $W/checks
+export PYTHONPATH=$W/spice_src
+export JAX_PLATFORMS=cuda,cpu XLA_PYTHON_CLIENT_PREALLOCATE=false XLA_PYTHON_CLIENT_MEM_FRACTION=0.8
+PY=/scratch/y89/mj8805/phoebe_v110/venv/bin/python
+for n in 1280 5120; do
+  $PY energy_budget.py --n-mesh $n --n-directions 4000 --out $W/out/checks > $W/logs/energy_n$n.log 2>&1 \
+    && echo "$(date +%T) ok $n" || echo "$(date +%T) FAIL $n"
+done

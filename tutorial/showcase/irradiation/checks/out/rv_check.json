@@ -1,0 +1,35 @@
+{
+ "system": "fgk",
+ "n_mesh": 5120,
+ "phoebe_mesh": 20000,
+ "results": {
+  "primary": {
+   "baseline_rms_kms": 0.0021161942003703345,
+   "rv_amplitude_kms": 102.87805346067583,
+   "irr_shift_phoebe_range": [
+    -0.07582420065806161,
+    0.07582453466667971
+   ],
+   "irr_shift_spice_range": [
+    -0.07582501373448736,
+    0.07582501373117623
+   ],
+   "irr_shift_resid_rms_kms": 2.6933100198186355e-05,
+   "irr_shift_rms_phoebe_kms": 0.04289713036467626
+  },
+  "secondary": {
+   "baseline_rms_kms": 0.0030453735540048395,
+   "rv_amplitude_kms": 171.46404812246388,
+   "irr_shift_phoebe_range": [
+    -2.67045537412929,
+    2.6704206172450142
+   ],
+   "irr_shift_spice_range": [
+    -2.6696035818889925,
+    2.6696035818004304
+   ],
+   "irr_shift_resid_rms_kms": 0.001112956867887036,
+   "irr_shift_rms_phoebe_kms": 1.5813708191453877
+  }
+ }
+}
