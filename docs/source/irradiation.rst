@@ -74,6 +74,22 @@ any other. For this HW Vir-like pair the M dwarf's facing side reaches
    :alt: Light curve of an sdB + dM binary with and without irradiation
    :class: only-dark
 
+Over one orbit, the M dwarf's facing hemisphere glows at quadrature and
+turns fully towards us at phase 0.5, where the hump peaks (until the sdB
+eclipses it):
+
+.. image:: ../img/irradiation_animation.gif
+   :width: 700
+   :alt: Animation of the reflection effect in an sdB + dM binary with its light curve
+   :class: only-light
+
+.. image:: ../img/irradiation_animation_dark.gif
+   :width: 700
+   :alt: Animation of the reflection effect in an sdB + dM binary with its light curve
+   :class: only-dark
+
+(``tutorial/showcase/irradiation/animation/reflection_animation.py``.)
+
 ``evaluate_orbit`` and ``evaluate_orbit_at_times_stacked`` take the same
 argument. To heat a pair you evaluated yourself, call
 :func:`~spice.models.irradiation.irradiate_binary` (or
