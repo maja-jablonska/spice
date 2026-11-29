@@ -257,6 +257,12 @@ def check_fit(args):
     else:
         lc_hi = jax.jit(make_light_curve_fn(build_system(system, 100), args.data_mesh, times, filters, args.n_wl))
         data_clean = np.asarray(lc_hi(jnp.asarray(truth)))
+        # Release the high-resolution model's device memory before the fits
+        # (otherwise the 5120-face gradient fit runs out of GPU memory).
+        import gc
+        del lc_hi
+        jax.clear_caches()
+        gc.collect()
     print(f"data ({args.data}, {args.data_mesh}): {time.time() - t0:.0f} s", flush=True)
     sigma = 1e-3 * args.noise_mmag
     report = {"data": args.data, "data_mesh": args.data_mesh, "truth": truth.tolist(),
@@ -317,7 +323,8 @@ def check_fit(args):
                               "pulls": pulls}
         report["fits"][str(n_fit)] = entry
         # Written after every mesh, so a later failure keeps the earlier ones.
-        with open(os.path.join(args.out, f"fit_check_{args.data}{args.data_mesh}.json"), "w") as f:
+        tag = "" if args.fit_meshes == [1280, 5120] else "_n" + "-".join(map(str, args.fit_meshes))
+        with open(os.path.join(args.out, f"fit_check_{args.data}{args.data_mesh}{tag}.json"), "w") as f:
             json.dump(report, f, indent=1)
     print(json.dumps(report, indent=1), flush=True)
     with open(os.path.join(args.out, f"fit_check_{args.data}{args.data_mesh}.json"), "w") as f:
