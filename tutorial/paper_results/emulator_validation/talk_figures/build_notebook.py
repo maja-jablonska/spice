@@ -14,8 +14,9 @@ Figures for the emulator talk, in three parts:
 2. **My fixes and attributions**: what changed on top of Tomasz's original `RozanskiT/TPayne-spice-harps`.
 3. **Student networks**: distillation attempts.
 
-**Edit the style cell below** to restyle every figure at once: colours, fonts, sizes, line widths and the output
-folder. Figure cells read only from it.
+**Edit the style cell below** to restyle every figure at once. `STYLE = "slides"` matches the talk deck
+(`~/code/website/spice-slides`); `STYLE = "latex"` is the Computer Modern version. Output goes to `figures_<STYLE>/`.
+Figure cells read only from the style cell.
 
 All inputs are in `data/` (copied from Gadi `/scratch/y89/mj8805/emu_check` and
 `/scratch/mk27/mj8805/aet-distill/runs` on 2026-11-29). Figures are written as PNG and PDF to `OUT_DIR`.
@@ -23,17 +24,21 @@ All inputs are in `data/` (copied from Gadi `/scratch/y89/mj8805/emu_check` and
 
 code(r'''
 # ================================================================ STYLE: edit here, applies to every figure
+import os
 from pathlib import Path
 
+# Two presets. "slides": matches the UniMelb SPICE deck (~/code/website/spice-slides/deck.js): off-white
+# background, Gelasio, outward ticks, black data, magenta model, orange/blue comparisons, italic grey captions.
+# "latex": Computer Modern, inward mirrored ticks with minor ticks, bubblegum + validated colourblind-safe set.
+# Everything below the preset choice can still be edited by hand.
+STYLE = os.environ.get("TALK_STYLE", "slides")      # "slides" or "latex"
+
 DATA = Path("data")
-OUT_DIR = Path("slides")          # where PNG + PDF go
+OUT_DIR = Path(f"figures_{STYLE}")  # where PNG + PDF go
 SAVE = True
 DPI_PNG = 200
 
-# --- fonts: LaTeX look without a LaTeX install (Computer Modern Unicode, shipped in data/fonts; maths in cm)
-FONT_FILES = sorted((DATA / "fonts").glob("*.otf"))
-FONT_SERIF = "CMU Serif"          # e.g. "Times New Roman" or "Helvetica" (then also set MATH_FONTSET)
-MATH_FONTSET = "cm"               # "cm" (LaTeX), "stix", "dejavusans"
+# --- sizes (shared by both presets)
 FONT_SIZE = 14                    # base size; titles, labels and ticks scale from it
 TITLE_SIZE = FONT_SIZE + 1
 SMALL = FONT_SIZE - 2             # annotations and legends
@@ -43,39 +48,52 @@ THIN_W = 0.8                      # residual spectra
 MARKER = 8
 TITLE_LOC = "left"                # "left" or "center"
 SHOW_TITLES = True                # turn off to put titles on the slide instead
-
-# --- axes and ticks
 GRID = False
-TICK_DIR = "in"                   # "in" or "out"
-MIRROR_TICKS = True               # ticks on all four sides (needs the top/right spines)
-SPINES_TOP_RIGHT = True
-MAJOR_LEN, MINOR_LEN = 7.0, 3.5   # major ticks longer than minor ones
-MAJOR_W, MINOR_W = 1.0, 0.8
-MINOR_TICKS = True
-
-# --- legends: borderless, above the figure
-LEGEND_FONT = SMALL
+LEGEND_FONT = SMALL               # legends: one borderless legend above each figure
 LEGEND_GAP = 0.01                 # space between the top of the plot (titles) and the legend, figure fraction
 LEGEND_HANDLE_W = 4.0             # line width of the legend handles (thicker than the plotted lines, for talks)
-
-# --- colours
-CMAP = "cmr.bubblegum"            # continuous / ordered quantities (CMasher)
-# categorical: colourblind-safe for any pair (validated: CVD dE >= 11.5, normal vision dE >= 24),
-# picked to sit with bubblegum's indigo-raspberry-peach range
-CAT = ["#3f51b5", "#d6457f", "#e0a020", "#33b3c8"]   # indigo, raspberry, amber, cyan
-C = dict(
-    ink="#191919", ink2="#5f5f6b", shade="#ececf2", shade_dark="#cfcfdb",
-    turbospectrum="#191919",
-    # model versions (the current release is always indigo)
-    v120=CAT[0], first_release=CAT[1], v2=CAT[1], v100=CAT[2], v2b=CAT[3],
-    # comparisons
-    interpolated=CAT[0], snapped=CAT[1],
-    tpayne=CAT[0], payne=CAT[1], payne_big=CAT[2],
-    star_a=CAT[0], star_b=CAT[1],                  # TZ For A / B
-    student_tf=CAT[1], student_split=CAT[2],
-    target="#191919",
-)
 BAND_ALPHA = 0.18
+
+if STYLE == "slides":
+    FONT_FILES = sorted((DATA / "fonts").glob("gelasio-*.ttf"))
+    FONT_SERIF = "Gelasio"
+    MATH = dict(fontset="custom", rm="Gelasio", it="Gelasio:italic", bf="Gelasio:bold")
+    BG = "#fdfdfd"                 # deck background
+    TITLE_STYLE, TITLE_COLOR = "italic", "#6d6670"
+    TICK_DIR, MIRROR_TICKS, MINOR_TICKS = "out", False, False
+    MAJOR_LEN, MINOR_LEN, MAJOR_W, MINOR_W = 5.0, 2.5, 1.0, 0.8
+    CMAP = "deck.heat"             # the deck's temperature map: navy -> purple -> pink -> peach
+    INK, GREY, MAG, ORANGE, BLUE, RED, PINK = "#111111", "#6d6670", "#b0179a", "#f2733a", "#3b6fd8", "#e8141c", "#e45cae"
+    CAT = [MAG, ORANGE, BLUE, PINK]
+    C = dict(
+        ink=INK, ink2=GREY, shade="#efedf0", shade_dark="#d9d4dc", turbospectrum=INK,
+        v120=MAG, first_release=ORANGE, v2=ORANGE, v100=ORANGE, v2b=BLUE,
+        interpolated=MAG, snapped=ORANGE,
+        tpayne=MAG, payne=ORANGE, payne_big=BLUE,
+        star_a=ORANGE, star_b=BLUE,              # K giant orange, F star blue, as on the TZ For slide
+        student_tf=ORANGE, student_split=BLUE,
+        target=RED,
+    )
+else:  # "latex"
+    FONT_FILES = sorted((DATA / "fonts").glob("cmun*.otf"))
+    FONT_SERIF = "CMU Serif"
+    MATH = dict(fontset="cm")
+    BG = "#ffffff"
+    TITLE_STYLE, TITLE_COLOR = "normal", "#191919"
+    TICK_DIR, MIRROR_TICKS, MINOR_TICKS = "in", True, True
+    MAJOR_LEN, MINOR_LEN, MAJOR_W, MINOR_W = 7.0, 3.5, 1.0, 0.8   # major ticks longer than minor ones
+    CMAP = "cmr.bubblegum"
+    # colourblind-safe for any pair (CVD dE >= 11.5, normal vision dE >= 24), in bubblegum's indigo-raspberry-peach range
+    CAT = ["#3f51b5", "#d6457f", "#e0a020", "#33b3c8"]   # indigo, raspberry, amber, cyan
+    C = dict(
+        ink="#191919", ink2="#5f5f6b", shade="#ececf2", shade_dark="#cfcfdb", turbospectrum="#191919",
+        v120=CAT[0], first_release=CAT[1], v2=CAT[1], v100=CAT[2], v2b=CAT[3],
+        interpolated=CAT[0], snapped=CAT[1],
+        tpayne=CAT[0], payne=CAT[1], payne_big=CAT[2],
+        star_a=CAT[0], star_b=CAT[1],
+        student_tf=CAT[1], student_split=CAT[2],
+        target="#191919",
+    )
 
 # --- labels used across figures
 LABEL = dict(first_release="first release (Tomasz)", v2="v2 (C/N/O fix)", v2b="v2b (C/N/O fix + top-up)",
@@ -89,21 +107,32 @@ import numpy as np
 import matplotlib as mpl
 import matplotlib.pyplot as plt
 from matplotlib import font_manager
+from matplotlib.colors import LinearSegmentedColormap
 from matplotlib.lines import Line2D
 from matplotlib.ticker import NullLocator
 import cmasher  # registers the cmr.* colormaps
 from IPython.display import Image, display
 
+# the deck's colour maps (deck.js MAPS)
+for _name, _stops in {
+    "deck.heat": [(0, (12, 22, 52)), (.25, (64, 38, 120)), (.5, (160, 40, 200)), (.72, (226, 84, 172)), (.88, (240, 150, 150)), (1, (248, 196, 172))],
+    "deck.vel": [(0, (46, 96, 214)), (.25, (132, 166, 236)), (.5, (246, 240, 246)), (.75, (240, 140, 170)), (1, (196, 22, 96))],
+}.items():
+    if _name not in mpl.colormaps:
+        mpl.colormaps.register(LinearSegmentedColormap.from_list(_name, [(v, np.array(c) / 255) for v, c in _stops]))
+
 for f in FONT_FILES:
     font_manager.fontManager.addfont(str(f))
+mpl.rcdefaults()
 mpl.rcParams.update({
-    "font.family": "serif", "font.serif": [FONT_SERIF, "DejaVu Serif"], "mathtext.fontset": MATH_FONTSET,
-    "axes.formatter.use_mathtext": True,
+    "font.family": "serif", "font.serif": [FONT_SERIF, "DejaVu Serif"], "axes.formatter.use_mathtext": True,
+    **{f"mathtext.{k}": v for k, v in MATH.items()},
     "font.size": FONT_SIZE, "axes.titlesize": TITLE_SIZE, "axes.labelsize": FONT_SIZE,
     "xtick.labelsize": FONT_SIZE - 1, "ytick.labelsize": FONT_SIZE - 1, "legend.fontsize": LEGEND_FONT,
-    "axes.titlelocation": TITLE_LOC, "axes.titlecolor": C["ink"], "axes.labelcolor": C["ink"],
+    "axes.titlelocation": TITLE_LOC, "axes.titlecolor": TITLE_COLOR, "axes.labelcolor": C["ink"],
     "axes.edgecolor": C["ink"], "xtick.color": C["ink"], "ytick.color": C["ink"], "text.color": C["ink"],
-    "axes.spines.top": SPINES_TOP_RIGHT, "axes.spines.right": SPINES_TOP_RIGHT, "axes.grid": GRID,
+    "figure.facecolor": BG, "axes.facecolor": BG, "savefig.facecolor": BG,
+    "axes.spines.top": True, "axes.spines.right": True, "axes.grid": GRID,
     "xtick.direction": TICK_DIR, "ytick.direction": TICK_DIR,
     "xtick.top": MIRROR_TICKS, "ytick.right": MIRROR_TICKS,
     "xtick.major.size": MAJOR_LEN, "ytick.major.size": MAJOR_LEN, "xtick.minor.size": MINOR_LEN, "ytick.minor.size": MINOR_LEN,
@@ -116,6 +145,7 @@ mpl.rcParams.update({
 CMAP_OBJ = mpl.colormaps[CMAP]
 C["mu"] = [CMAP_OBJ(v) for v in np.linspace(0.2, 0.8, 4)]   # mu = 0.1, 0.4, 0.7, 1.0: ordered -> continuous map
 OUT_DIR.mkdir(exist_ok=True)
+print(f"style {STYLE!r} -> {OUT_DIR}/")
 
 
 def _place_legend(fig):
@@ -145,6 +175,7 @@ def save(fig, name):
 
 def title(ax, text, **kw):
     if SHOW_TITLES:
+        kw.setdefault("fontstyle", TITLE_STYLE)
         ax.set_title(text, **kw)
 
 
@@ -271,7 +302,7 @@ ax.bar(x, wiggle, width=0.6, color=[C["v2b"], C["v100"], C["v120"], C["v120"]])
 for xi, v in zip(x, wiggle):
     ax.text(xi, v + 0.03, f"{v:.2f} %", ha="center", va="bottom")
 ax.set_xticks(x, labels, fontsize=SMALL); ax.set_ylim(0, 1.5); no_minor(ax)
-ax.set_ylabel("Hβ-wing wiggle rms [%]"); title(ax, "Spurious Hβ-wing structure, 8000 K / log g 4.0, μ = 1")
+ax.set_ylabel(r"H$\beta$-wing wiggle rms [%]"); title(ax, r"Spurious H$\beta$-wing structure, 8000 K / $\log g$ 4.0, $\mu$ = 1")
 ax = axes[1]
 ax.plot(x[1:], val[1:], "-o", color=C["v120"])
 for xi, v in zip(x[1:], val[1:]):
@@ -339,17 +370,21 @@ print(f"relMAE I {100 * np.mean(st['rel_mae_I']):.2f} %, C {100 * np.mean(st['re
 md(r"""
 ## 1.4 Examples: emulator vs held-out Turbospectrum spectra (v1.2.0)
 
-Spectra the emulator never saw in training. Turbospectrum is black and v1.2.0 indigo; both are specific intensity in
-units of the Turbospectrum continuum, so continuum errors show too. Below each spectrum is the residual (emulator −
-Turbospectrum, same units) with its rms per window. Each row is one held-out spectrum at its own μ.
+Three spectra the emulator never saw in training, one small figure each, each in one narrow window that shows that
+star's lines. Turbospectrum is black and v1.2.0 in colour; both are specific intensity in units of the Turbospectrum
+continuum, so continuum errors show too. Below is the residual (emulator − Turbospectrum, same units) and its rms.
 
-Pick the rows in `EXAMPLES` and the windows in `WINDOWS`; the printout lists all stored examples.
-Avoid `Mgiant_hi_mu` (3800 K): it is blanketed by molecules, I/I_cont ≈ 0 everywhere.
+Edit `EXAMPLES` to pick other stars or windows; the printout lists all stored examples. Avoid `Mgiant_hi_mu`
+(3800 K): it is blanketed by molecules, I/I_cont ≈ 0 everywhere.
 """)
 code(r'''
-EXAMPLES = ["Kgiant_lo_mu", "Cstar_dwarf", "Fdwarf_hi_mu", "hot_hi_mu"]
-WINDOWS = {r"H$\beta$ blue wing": (4840.0, 4860.0), "Mg b": (5165.0, 5185.0), "G band (CH)": (4300.0, 4310.0)}
+EXAMPLES = [  # (stored example, window name, window in Angstrom, short description)
+    ("Kgiant_lo_mu", "Mg b", (5165.0, 5175.0), "K giant near the limb"),
+    ("Cstar_dwarf", "G band (CH)", (4300.0, 4306.0), "carbon-rich G dwarf"),
+    ("hot_hi_mu", "Mg b", (5165.0, 5175.0), "hot metal-poor star"),
+]
 RESID_LIM = 0.04          # residual panel y-range (fraction of the continuum)
+EX_W, EX_H = FIG_W * 0.42, FIG_W * 0.30   # size of each small figure
 
 ex = np.load(DATA / "heldout_v120" / "heldout_examples.npz")
 exn = [str(n) for n in ex["param_names"]]; wl0 = ex["wl"]
@@ -360,45 +395,27 @@ for k in sorted({f.split("/")[0] for f in ex.files if "/" in f}):
 
 
 def ex_label(k):
-    txt = (rf"$T_\mathrm{{eff}}$ = {gp(k, 'teff'):.0f} K, $\log g$ = {gp(k, 'logg'):.2f}, [Fe/H] = {gp(k, 'feh'):+.2f}, "
-           rf"C = {gp(k, 'c'):+.2f}, $\mu$ = {gp(k, 'mu'):.2f}")
+    txt = (rf"$T_\mathrm{{eff}}$ = {gp(k, 'teff'):.0f} K, $\log g$ = {gp(k, 'logg'):.1f}, [Fe/H] = {gp(k, 'feh'):+.1f}, "
+           rf"$\mu$ = {gp(k, 'mu'):.2f}")
     return txt.replace("= -", "= −")
 
 
-nr, nc = len(EXAMPLES), len(WINDOWS)
-fig = plt.figure(figsize=(FIG_W, FIG_W * (0.19 * nr + 0.02)))
-gs = fig.add_gridspec(3 * nr, nc, height_ratios=[0.5, 2.4, 1.0] * nr, hspace=0.1, wspace=0.08)
-for i, k in enumerate(EXAMPLES):
+for n, (k, wname, (a, b), desc) in enumerate(EXAMPLES, 1):
     tsI, tsC, emI = ex[f"{k}/ts_I"], ex[f"{k}/ts_C"], ex[f"{k}/em_I"]
-    t_ax = fig.add_subplot(gs[3 * i, :]); t_ax.axis("off")
-    t_ax.text(0.0, 0.0, ex_label(k), transform=t_ax.transAxes, fontsize=SMALL, va="bottom")
-    s0 = r0 = None
-    for j, (wname, (a, b)) in enumerate(WINDOWS.items()):
-        m = (wl0 >= a) & (wl0 <= b); w = wl0[m]; c = tsC[m]
-        axS = fig.add_subplot(gs[3 * i + 1, j], sharey=s0); s0 = s0 or axS
-        axR = fig.add_subplot(gs[3 * i + 2, j], sharex=axS, sharey=r0); r0 = r0 or axR
-        axS.plot(w, tsI[m] / c, color=C["turbospectrum"], lw=THIN_W * 2.2, label="Turbospectrum")
-        axS.plot(w, emI[m] / c, color=C["v120"], lw=THIN_W * 0.9, ls="--", label="emulator v1.2.0")
-        res = (emI[m] - tsI[m]) / c
-        axR.plot(w, res, color=C["v120"], lw=THIN_W * 0.8); axR.axhline(0, color=C["ink2"], lw=0.5)
-        axR.text(0.98, 0.92, f"rms {np.sqrt(np.mean(res ** 2)):.4f}", transform=axR.transAxes, ha="right", va="top",
-                 fontsize=SMALL - 1, bbox=dict(fc="white", ec="none", pad=0.5, alpha=0.85))
-        axS.set_ylim(0, 1.1); axR.set_ylim(-RESID_LIM, RESID_LIM); axR.set_yticks([-RESID_LIM / 2, 0, RESID_LIM / 2])
-        axS.tick_params(labelbottom=False)
-        if j:
-            axS.tick_params(labelleft=False); axR.tick_params(labelleft=False)
-        else:
-            axS.set_ylabel(r"$I_\lambda / I_\mathrm{cont}$"); axR.set_ylabel("resid.")
-        if i == 0:
-            title(axS, wname, pad=22)
-        axR.xaxis.set_major_locator(mpl.ticker.MaxNLocator(4))
-        if i < nr - 1:
-            axR.tick_params(labelbottom=False)
-        else:
-            axR.set_xlabel(r"wavelength [$\AA$]")
-legend_top(fig, axes=[axS], ncol=2)
-fig.align_ylabels()
-save(fig, "p1_heldout_examples_v120"); plt.show()
+    m = (wl0 >= a) & (wl0 <= b); w = wl0[m]; c = tsC[m]; res = (emI[m] - tsI[m]) / c
+    fig, (axS, axR) = plt.subplots(2, 1, figsize=(EX_W, EX_H), sharex=True, gridspec_kw=dict(height_ratios=[2.6, 1], hspace=0.08))
+    axS.plot(w, tsI[m] / c, color=C["turbospectrum"], lw=LINE_W * 1.1, label="Turbospectrum")
+    axS.plot(w, emI[m] / c, color=C["v120"], lw=LINE_W * 0.7, ls="--", label="emulator v1.2.0")
+    axR.plot(w, res, color=C["v120"], lw=THIN_W); axR.axhline(0, color=C["ink2"], lw=0.5)
+    axR.text(0.98, 0.9, f"rms {np.sqrt(np.mean(res ** 2)):.4f}", transform=axR.transAxes, ha="right", va="top", fontsize=SMALL,
+              bbox=dict(fc=BG, ec="none", alpha=0.85, pad=1.5))
+    axS.set_ylim(0, 1.1); axR.set_ylim(-RESID_LIM, RESID_LIM); axR.set_yticks([-RESID_LIM / 2, 0, RESID_LIM / 2])
+    axS.set_ylabel(r"$I_\lambda / I_\mathrm{cont}$"); axR.set_ylabel("resid."); axR.set_xlabel(r"wavelength [$\AA$]")
+    axR.xaxis.set_major_locator(mpl.ticker.MaxNLocator(5))
+    title(axS, f"{desc}, {wname}\n{ex_label(k)}", fontsize=FONT_SIZE)
+    legend_top(fig, axes=[axS], ncol=2)
+    fig.align_ylabels()
+    save(fig, f"p1_heldout_example_{n}"); plt.show()
 ''')
 
 md(r"""
@@ -552,7 +569,7 @@ rms_snap = np.array([4.40, 4.56, 3.52, 2.69, 3.44, 1.62, 5.14, 4.68, 4.14, 4.28]
 
 fig, axes = plt.subplots(1, 2, figsize=(FIG_W, FIG_W * 0.43), sharey=True)
 y = np.arange(len(nodes))[::-1]; h = 0.38
-for ax, a, b, xlabel, t in [(axes[0], dv_snap, dv_interp, "|ΔV| [mmag]  (log)", "Johnson V error"),
+for ax, a, b, xlabel, t in [(axes[0], dv_snap, dv_interp, r"|$\Delta$V| [mmag]  (log)", "Johnson V error"),
                             (axes[1], rms_snap, rms_interp, "line rms [% of continuum]  (log)", "Normalised-spectrum error")]:
     ax.barh(y + h / 2, a, height=h - 0.04, color=C["snapped"], label="nearest MARCS node (snapped)")
     ax.barh(y - h / 2, b, height=h - 0.04, color=C["interpolated"], label="interpolated (interpol_modeles)")
@@ -596,7 +613,7 @@ for i, (label, d, f, c) in enumerate(BA_MODELS):
     a.axvspan(*ZOOM, color=C["shade_dark"], zorder=0)
     a.plot(w, r, color=c, lw=THIN_W * 0.75); a.axhline(0, color=C["ink"], lw=0.5)
     a.text(0.01, 0.93, f"{label}\nwing rms {100 * rms(r[wing]):.2f} %  (wiggles {100 * rms(wig[wing]):.2f} %)",
-           transform=a.transAxes, va="top", fontsize=SMALL, bbox=dict(fc="white", ec="none", alpha=0.85, pad=1.5))
+           transform=a.transAxes, va="top", fontsize=SMALL, bbox=dict(fc=BG, ec="none", alpha=0.85, pad=1.5))
     a.set_ylim(-0.035, 0.035); a.set_ylabel("emu − TS")
     b = fig.add_subplot(gs[i, 1])
     b.plot(w[z], tN[z], color=C["turbospectrum"], lw=LINE_W * 0.75, label="Turbospectrum")
