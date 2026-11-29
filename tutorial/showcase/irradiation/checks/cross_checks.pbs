@@ -1,0 +1,27 @@
+#!/bin/bash
+#PBS -N irr_xcheck
+#PBS -P dg97
+#PBS -q gpursaa
+#PBS -l ncpus=14
+#PBS -l ngpus=1
+#PBS -l mem=120GB
+#PBS -l walltime=06:00:00
+#PBS -l storage=scratch/y89+gdata/y89
+#PBS -l wd
+#PBS -j oe
+# Cross-code irradiation checks (cross_checks.py); CHECK (qsub -v) = rv | fit_phoebe | fit_spice.
+# No PBS commands in here.
+W=/scratch/y89/mj8805/irrad_cmp
+cd $W/checks
+export PYTHONPATH=$W/spice_src IRRAD_COMPARISON_DIR=$W
+export PHOEBE_PBDIR=/scratch/y89/mj8805/phoebe_v110/passbands PHOEBE_ENABLE_ONLINE_PASSBANDS=FALSE
+export JAX_PLATFORMS=cuda,cpu XLA_PYTHON_CLIENT_PREALLOCATE=false XLA_PYTHON_CLIENT_MEM_FRACTION=0.8
+PY=/scratch/y89/mj8805/phoebe_v110/venv/bin/python
+nvidia-smi -L
+case $CHECK in
+  rv)         ARGS="--check rv --n-mesh 5120 --phoebe-mesh 20000 --n-epochs 40" ;;
+  fit_phoebe) ARGS="--check fit --data phoebe --data-mesh 20000 --fit-meshes 1280 5120 --n-seeds 10" ;;
+  fit_spice)  ARGS="--check fit --data spice --data-mesh 20480 --fit-meshes 1280 5120 --n-seeds 10" ;;
+  *) echo "unknown CHECK=$CHECK"; exit 1 ;;
+esac
+$PY cross_checks.py $ARGS --out $W/out/checks > $W/logs/check_$CHECK.log 2>&1 && echo "$(date +%T) ok" || echo "$(date +%T) FAIL"

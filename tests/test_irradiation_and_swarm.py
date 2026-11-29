@@ -386,3 +386,39 @@ def test_fit_limb_darkening_recovers_coefficients():
         np.testing.assert_allclose(fitted[1], coeffs, atol=1e-8)
     law, coeffs = fit_limb_darkening(mu, (2 + 3 * mu) / 5, "linear")
     assert law == EDDINGTON_LD[0] and coeffs[0] == pytest.approx(EDDINGTON_LD[1][0], abs=1e-10)
+
+
+def test_global_redistribution_matches_hand_calculation():
+    # Far apart, a uniform-disc source delivers L1 R2^2 / (4 d^2) to the cool
+    # star; spread evenly, every element gets (1 - a) of that over 4 pi R2^2.
+    d, albedo = 40.0, 0.3
+    a, b = _pair(sep=d, n=5120)
+    _, h2 = mutual_irradiation(a, b, 0, albedo2=albedo, redistribution2=(1.0, 0.0), n_iterations=2)
+    l1 = float(jnp.sum(mesh_physical_areas(a) * SIGMA_SB_CGS * a.parameters[:, 0] ** 4))
+    f_spread = (1 - albedo) * l1 * 1.0 ** 2 / (4 * d ** 2) / float(jnp.sum(mesh_physical_areas(b)))
+    expected = (4500.0 ** 4 + f_spread / SIGMA_SB_CGS) ** 0.25
+    t = np.asarray(h2.parameters[:, 0])
+    assert np.ptp(t) < 1e-9 * t.mean()
+    assert t.mean() == pytest.approx(expected, rel=2e-4)
+
+
+@pytest.mark.parametrize("law,coeffs", LD_CASES)
+def test_second_derivatives_are_finite_for_every_ld_law(law, coeffs):
+    # mu ln(mu) and sqrt(mu) are singular at the horizon (mu = 0), where every
+    # back-facing element sits; their Hessians used to be NaN (inf * 0).
+    a = IcosphereModel.construct(320, 1.5, 2.0, [9000.], ["Teff"])
+    b = IcosphereModel.construct(320, 1.0, 0.8, [4500.], ["Teff"])
+
+    def heated_power(theta):
+        sep, alb2 = theta
+        _, h2 = irradiate_binary(a, transform(b, jnp.array([0., 0.3, sep])), 0, albedo2=alb2,
+                                 ld_law1=law, ld_coeffs1=coeffs, n_iterations=2)
+        return jnp.log(jnp.sum(mesh_physical_areas(h2) * h2.parameters[:, 0] ** 4))
+
+    theta = jnp.array([4.0, 0.4])
+    hess = np.asarray(jax.hessian(heated_power)(theta))
+    assert np.all(np.isfinite(hess))
+    grad = jax.grad(heated_power)
+    fd = np.stack([(np.asarray(grad(theta + e)) - np.asarray(grad(theta - e))) / (2 * float(jnp.sum(e)))
+                   for e in (jnp.array([1e-4, 0.0]), jnp.array([0.0, 1e-5]))], axis=1)
+    np.testing.assert_allclose(hess, fd, rtol=1e-4, atol=1e-9)

@@ -135,14 +135,21 @@ def limb_darkening_profile(mu: Float[Array, "..."], law: str = "uniform",
         return jnp.ones_like(mu)
     if law == "linear":
         return 1.0 - c[0] * (1.0 - mu)
+    # mu ln(mu) and sqrt(mu) have infinite derivatives at mu = 0 (first for
+    # sqrt, second for mu ln mu), and mu = 0 is exactly where the horizon clip
+    # puts every back-facing element. inf * 0 there turns gradients or Hessians
+    # into NaN, so both terms are evaluated on a stand-in (mu = 1) below 1e-12
+    # and replaced by their limits (0 and 0) there.
+    small = mu < 1e-12
+    mu_safe = jnp.where(small, 1.0, mu)
     if law == "logarithmic":
-        return 1.0 - c[0] * (1.0 - mu) - c[1] * mu * jnp.log(jnp.maximum(mu, 1e-300))
+        mu_log_mu = jnp.where(small, 0.0, mu_safe * jnp.log(mu_safe))
+        return 1.0 - c[0] * (1.0 - mu) - c[1] * mu_log_mu
     if law == "quadratic":
         return 1.0 - c[0] * (1.0 - mu) - c[1] * jnp.square(1.0 - mu)
     if law == "square_root":
-        # sqrt'(0) is infinite, and inf * 0 (the clip's gradient) is NaN, so
-        # keep the argument off zero; the value changes by < 1e-15.
-        return 1.0 - c[0] * (1.0 - mu) - c[1] * (1.0 - jnp.sqrt(jnp.maximum(mu, 1e-30)))
+        sqrt_mu = jnp.where(small, 0.0, jnp.sqrt(mu_safe))
+        return 1.0 - c[0] * (1.0 - mu) - c[1] * (1.0 - sqrt_mu)
     raise ValueError(f"unknown limb-darkening law {law!r}; choose one of {LD_LAWS}")
 
 
@@ -234,7 +241,11 @@ def incident_flux_from_emitters(target_points: Float[Array, "n_targets 3"],
     """
     row = _coupling_row_fn(emitter_points, emitter_normals, emitter_areas, ld_law, ld_coeffs,
                            occluder_centers, occluder_radii)
-    return jax.lax.map(lambda args: jnp.dot(row(*args), emitter_radiosities),
+    # Checkpointed per target: reverse mode then keeps only each target's
+    # inputs and recomputes its row, instead of storing n_targets x n_emitters
+    # intermediates per pass (tens of GB at 5120 x 5120 over a radiosity solve).
+    flux_on_target = jax.checkpoint(lambda p, n: jnp.dot(row(p, n), emitter_radiosities))
+    return jax.lax.map(lambda args: flux_on_target(*args),
                        (target_points, target_normals), batch_size=batch_size)
 
 
@@ -848,7 +859,7 @@ def _ld_basis(mu, law):
     if law == "linear":
         return jnp.stack([-one_minus], axis=-1)
     if law == "logarithmic":
-        return jnp.stack([-one_minus, -mu * jnp.log(jnp.maximum(mu, 1e-300))], axis=-1)
+        return jnp.stack([-one_minus, -mu * jnp.log(jnp.maximum(mu, 1e-300))], axis=-1)  # fit only, not differentiated
     if law == "quadratic":
         return jnp.stack([-one_minus, -one_minus ** 2], axis=-1)
     if law == "square_root":

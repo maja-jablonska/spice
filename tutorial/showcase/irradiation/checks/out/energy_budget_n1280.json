@@ -1,0 +1,36 @@
+{
+ "settings": {
+  "n_mesh": 1280,
+  "n_directions": 4000,
+  "separation": 3.0,
+  "n_neighbours": 64,
+  "out": "/scratch/y89/mj8805/irrad_cmp/out/checks"
+ },
+ "albedo": [
+  0.2,
+  0.5
+ ],
+ "results": {
+  "no irradiation": {
+   "measured_over_intrinsic": 0.9686158304341266,
+   "expected_over_intrinsic": 0.9686167422029949,
+   "intercepted_over_intrinsic": 0.03138325779700513,
+   "error_over_intercepted": -2.9052715756237424e-05
+  },
+  "local heating": {
+   "measured_over_intrinsic": 0.98453489669541,
+   "expected_over_intrinsic": 0.9845335741800887,
+   "intercepted_over_intrinsic": 0.03507742213089701,
+   "error_over_intercepted": 3.770275125373034e-05
+  },
+  "mixed redistribution": {
+   "measured_over_intrinsic": 0.9851161279608946,
+   "expected_over_intrinsic": 0.9851164437896096,
+   "intercepted_over_intrinsic": 0.032931249644730924,
+   "error_over_intercepted": -9.590547528398735e-06
+  },
+  "floor (no occlusion)": {
+   "measured_over_intrinsic": 0.999999896188718
+  }
+ }
+}
