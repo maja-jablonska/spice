@@ -79,6 +79,13 @@ The grids and model outputs behind the paper are in the Hugging Face dataset [mj
 - **Mutual eclipses** and occultations resolved on the projected meshes
 - **PHOEBE integration** — import Roche-lobe geometry and tidally distorted binary meshes computed by PHOEBE
 
+### ☀️ **Irradiation and the Reflection Effect**
+
+- **Mutual heating of binary components** — a two-body radiosity solver (light bounces back and forth), equivalent to PHOEBE's Wilson and Horvat schemes and validated against PHOEBE to < 0.02 mmag in light curves and 0.001 km/s in radial velocities
+- **Limb-darkened emitters**, heat **redistribution** (local, horizontal, global), **scattered light** in the source's colours, and **shadowing** by third bodies
+- **Works on SPICE meshes and PHOEBE (Roche) meshes**, and in spectra: heated hemispheres change line depths and radial velocities, not just the light curve
+- **Fully differentiable** — fit albedos, inclinations and radii of reflection binaries with gradients
+
 ### 📊 **Spectral Synthesis**
 
 - **Blackbody radiation** for basic stellar modeling
@@ -101,6 +108,7 @@ The grids and model outputs behind the paper are in the Hugging Face dataset [mj
 - **3D visualization** of stellar surfaces and binary systems
 - **Animation capabilities** for time-evolving systems
 - **Occlusion handling** for complex geometries
+- **Collector swarms** (`spice.models.swarm`): occultation, thermal emission, reflected light and back-warming by swarms of orbiting panels
 
 ## Quick Start
 
@@ -201,6 +209,27 @@ light_curve = [
     for p1, p2 in zip(primaries, secondaries)
 ]
 ```
+
+### Reflection Effect
+
+Irradiation is an option of the orbit functions: every epoch is heated from
+the intrinsic models, so it never compounds.
+
+```python
+from spice.models import IrradiationSettings, EDDINGTON_LD
+
+settings = IrradiationSettings(
+    teff_index1=0,                       # Teff column (bb.parameter_names == ["Teff"])
+    albedo1=0.0, albedo2=0.4,            # PHOEBE's irrad_frac_refl_bol = 1 - albedo
+    ld_law1=EDDINGTON_LD[0], ld_coeffs1=EDDINGTON_LD[1],   # bolometric limb darkening
+)
+primaries, secondaries = evaluate_orbit_at_times(binary, times, irradiation=settings)
+```
+
+![Reflection effect in an sdB + M dwarf binary](https://raw.githubusercontent.com/maja-jablonska/spice/main/docs/img/irradiation_animation.gif)
+
+See the *Irradiation and the Reflection Effect* page of the documentation for
+heat redistribution, scattered light, PHOEBE meshes and gradient fits.
 
 ### PHOEBE Integration
 
