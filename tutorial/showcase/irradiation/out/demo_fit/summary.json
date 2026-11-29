@@ -1,0 +1,45 @@
+{
+ "truth": [
+  0.4,
+  80.9
+ ],
+ "start": [
+  0.15,
+  76.0
+ ],
+ "best": [
+  0.4083395655683531,
+  80.8825997765579
+ ],
+ "sigma": [
+  0.005624032898242776,
+  0.011536366188901038
+ ],
+ "corr": 0.33052072445396086,
+ "chi2_min": 55.838502328778404,
+ "n_data": 80,
+ "n_evals": 14,
+ "fit_seconds": 35.026448488235474,
+ "pulls": [
+  1.4828443786235264,
+  -1.508293266457687
+ ],
+ "settings": {
+  "n_mesh": 1280,
+  "n_epochs": 40,
+  "n_wavelengths": 300,
+  "n_orbit": 2000,
+  "noise_mmag": 2.0,
+  "truth": [
+   0.4,
+   80.9
+  ],
+  "start": [
+   0.15,
+   76.0
+  ],
+  "seed": 7,
+  "out": "out/demo_fit"
+ },
+ "message": "CONVERGENCE: NORM OF PROJECTED GRADIENT <= PGTOL"
+}

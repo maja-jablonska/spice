@@ -72,6 +72,7 @@ Contents
    aemu_integration
    synthetic_photometry
    binaries
+   irradiation
    phoebe_integration
    gradients
    performance

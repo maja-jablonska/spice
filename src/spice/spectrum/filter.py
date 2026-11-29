@@ -156,8 +156,10 @@ class Filter(ABC):
         """
         wl = np.asarray(wavelengths, dtype=np.float64)
         lo, hi = float(wl.min()), float(wl.max())
-        lam = np.asarray(self.transmission_curve_wavelengths[0], dtype=np.float64)
-        resp = np.asarray(self.transmission_curve_wavelengths[1], dtype=np.float64)
+        # Convert first, index after: indexing a JAX array inside a trace (jit,
+        # lax.map) stages a traced op even when the array itself is concrete.
+        curve = np.asarray(self.transmission_curve_wavelengths, dtype=np.float64)
+        lam, resp = curve[0], curve[1]
         order = np.argsort(lam)
         lam, resp = lam[order], resp[order]
         total = np.trapezoid(resp, lam)

@@ -22,6 +22,29 @@ _lazy_imports = {
     # eclipse_utils.py
     "find_eclipses": ".eclipse_utils",
     "find_binary_eclipses": ".eclipse_utils",
+    # irradiation.py
+    "irradiate_by_point_source": ".irradiation",
+    "irradiate_by_emitters": ".irradiation",
+    "irradiate_by_mesh": ".irradiation",
+    "apply_incident_flux": ".irradiation",
+    "mutual_irradiation": ".irradiation",
+    "irradiate_binary": ".irradiation",
+    "IrradiationSettings": ".irradiation",
+    "scattered_light": ".irradiation",
+    "planck_sed": ".irradiation",
+    "redistribute_absorbed": ".irradiation",
+    "fit_limb_darkening": ".irradiation",
+    "bolometric_limb_darkening": ".irradiation",
+    "EDDINGTON_LD": ".irradiation",
+    # swarm.py
+    "Swarm": ".swarm",
+    "dyson_swarm": ".swarm",
+    "evaluate_swarm": ".swarm",
+    "swarm_transmission": ".swarm",
+    "occlude_by_swarm": ".swarm",
+    "swarm_temperatures": ".swarm",
+    "irradiate_by_swarm": ".swarm",
+    "swarm_observed_flux": ".swarm",
 }
 
 # PHOEBE-related imports

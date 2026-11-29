@@ -92,6 +92,11 @@ def warn_if_passband_uncovered(filter: Any, wavelengths: Any, stacklevel: int = 
     wl = _concrete(wavelengths)
     if wl is None or wl.size < 2:
         return
+    # The filter's own curve can be traced too: closed-over arrays become
+    # tracers inside lax.map/scan bodies. The check is a trace-time warning,
+    # so skip it rather than fail when the curve is not concrete.
+    if _concrete(filter.transmission_curve_wavelengths) is None:
+        return
     missing = 1.0 - filter.wavelength_coverage(wl)
     if missing > PASSBAND_COVERAGE_TOLERANCE:
         warnings.warn(

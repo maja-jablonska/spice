@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Irradiation (reflection effect)**, `spice.models.irradiation`: Teff-bump
+  heating from point sources, flat emitters and other meshes, and a two-body
+  radiosity solver (`solve_mutual_radiosity`, `mutual_irradiation`,
+  `irradiate_binary`) equivalent to PHOEBE's `irrad_method='wilson'` and
+  `'horvat'`. Bolometric limb-darkened emitters (uniform, linear,
+  logarithmic, quadratic, square-root; `EDDINGTON_LD`, `fit_limb_darkening`,
+  `bolometric_limb_darkening`), shadowing by spherical third bodies, heat
+  redistribution (global / horizontal / local, `redistribute_absorbed`),
+  scattered light in the source's colours (`scattered_light`, `planck_sed`),
+  PHOEBE (Roche) meshes with true facet normals, and precomputed coupling
+  matrices for meshes that fit in memory. Fully differentiable.
+- `irradiation=IrradiationSettings(...)` argument for `evaluate_orbit`,
+  `evaluate_orbit_at_times` and `evaluate_orbit_at_times_stacked`.
+- **Collector swarms**, `spice.models.swarm`: occultation by panel swarms,
+  panel thermal balance, back-warming of the host, panel infrared and
+  reflected flux.
+- Documentation page *Irradiation and the Reflection Effect* with companion
+  notebook, and a SPICE-vs-PHOEBE irradiation comparison
+  (`tutorial/paper_results/phoebe_spice_comparison/irradiation_comparison.py`).
+
 ### Documentation
 - `eclipse_timestamps_kepler` and the *Binaries* page now state the eclipse
   naming: SPICE's "primary eclipse" is the eclipse of the primary component
