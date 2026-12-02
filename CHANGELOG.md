@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-02
+
 ### Added
 - **Irradiation (reflection effect)**, `spice.models.irradiation`: Teff-bump
   heating from point sources, flat emitters and other meshes, and a two-body
@@ -33,6 +35,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   naming: SPICE's "primary eclipse" is the eclipse of the primary component
   (as PHOEBE's `t0_supconj`), not necessarily the observational primary
   minimum (Min I, the deeper eclipse).
+- *Binaries* page: worked F + K eclipsing-binary example (light and RV
+  curves, eccentric orbit, trailed spectrum and Rossiter-McLaughlin anomaly,
+  reflection effect).
+- All documentation figures restyled with a shared light/dark theme
+  (`tutorial/docs_examples/docstyle.py`).
 
 ## [1.9.1] - 2026-11-21
 
