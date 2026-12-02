@@ -204,6 +204,247 @@ override. The lower-level :func:`~spice.models.find_eclipses` remains available
 for orbits sampled by other means: it takes sky-projected positions and
 velocities of the two components explicitly.
 
+Worked example: an F + K eclipsing binary
+-----------------------------------------
+
+The sections below follow one detached system through photometry,
+radial velocities, an eccentric orbit, rotation and irradiation. It is an
+F dwarf (1.6 R☉, 1.30 M☉, 6400 K) and a K dwarf (0.9 R☉, 0.85 M☉,
+4900 K) on a 2.5-day orbit at 87° inclination. The atmosphere is
+:class:`~spice.spectrum.GaussianLineEmulator`: a blackbody continuum at each
+element's Teff with one Gaussian absorption line. The same model therefore
+gives the light curve (the two stars differ in surface brightness) and line
+profiles. For realistic spectra, swap in an emulator from
+:doc:`aemu_integration`; nothing else changes.
+
+.. code-block:: python
+
+    from spice.spectrum import GaussianLineEmulator
+
+    emu = GaussianLineEmulator(line_centers=[5500.0], line_widths=[0.1], line_depths=[0.6])
+    los = jnp.array([0.0, 0.0, -1.0])
+
+    P_days = 2.5
+    P = P_days / 365.25                     # SPICE orbits use years
+
+    def star(radius, mass, teff):
+        return get_mesh_view(
+            IcosphereModel.construct(1000, radius, mass, emu.to_parameters({"Teff": teff}),
+                                     emu.parameter_names), los)
+
+    f_star = star(1.6, 1.30, 6400.0)        # radius [R_sun], mass [M_sun], Teff [K]
+    k_star = star(0.9, 0.85, 4900.0)
+
+    orbit = dict(P=P, ecc=0.0, T=0.0, i=np.deg2rad(87.0), omega=0.0, Omega=0.0,
+                 mean_anomaly=0.0, reference_time=0.0, vgamma=0.0,
+                 orbit_resolution_points=200)
+    binary = add_orbit(Binary.from_bodies(f_star, k_star), **orbit)
+    eclipses = find_binary_eclipses(binary)
+
+The finder reports two 4.7-hour eclipses. At phase 0.25 the K star transits
+the F star (``front=2``, ``'annular'``); at phase 0.75 the F star hides the
+K star completely (``front=1``, ``'total'``).
+
+Light and radial-velocity curves
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Sample the orbit sparsely and the eclipse windows densely, then reduce each
+epoch to a V magnitude and to the two components' radial velocities. A
+component's ``orbital_velocity`` is the velocity of its centre of mass;
+projected on the line of sight it is the RV of a non-rotating star:
+
+.. code-block:: python
+
+    from spice.spectrum.filter import JohnsonCousinsV
+    from spice.models.utils import cast_to_los
+
+    v_band = JohnsonCousinsV()
+    phot_wl = np.linspace(4500.0, 7500.0, 600)
+
+    def v_mag(m1, m2):
+        flux = (simulate_observed_flux(emu.intensity, m1, np.log10(phot_wl))[:, 0]
+                + simulate_observed_flux(emu.intensity, m2, np.log10(phot_wl))[:, 0])
+        return float(AB_passband_luminosity(v_band, phot_wl, flux))
+
+    def orbital_rv(m):
+        """Centre-of-mass radial velocity [km/s], positive = receding."""
+        return float(-cast_to_los(m.orbital_velocity, m.los_vector))
+
+    in_eclipse = [np.linspace(e['T1'], e['T4'], 24) for e in eclipses]
+    t_lc = np.sort(np.concatenate([np.linspace(0.0, P, 40, endpoint=False), *in_eclipse]))
+    f_lc, k_lc = evaluate_orbit_at_times(binary, jnp.asarray(t_lc))
+
+    mag = [v_mag(a, b) for a, b in zip(f_lc, k_lc)]
+    rv_f = [orbital_rv(a) for a in f_lc]
+    rv_k = [orbital_rv(b) for b in k_lc]
+
+.. image:: ../img/binary_lc_rv.png
+   :width: 700
+   :alt: V-band light curve and radial-velocity curves of an F + K eclipsing binary
+   :class: only-light
+
+.. image:: ../img/binary_lc_rv_dark.png
+   :width: 700
+   :alt: V-band light curve and radial-velocity curves of an F + K eclipsing binary
+   :class: only-dark
+
+The eclipse of the hotter F star is the deeper one (0.37 mag in V, against
+about 0.1 mag when the K star disappears). The RV semi-amplitudes, 79.9 and
+122.2 km/s, are in the inverse ratio of the masses. The companion notebook
+also evaluates the time series in batches of 20 epochs: the vmapped
+occlusion step allocates memory for every requested time at once, so very
+long series on fine meshes need the same.
+
+Seen from the observer's side, at quadrature and at the two mid-eclipses:
+
+.. image:: ../img/binary_sky_snapshots.png
+   :width: 700
+   :alt: The two stars on the sky at quadrature, mid-transit and mid-occultation
+   :class: only-light
+
+.. image:: ../img/binary_sky_snapshots_dark.png
+   :width: 700
+   :alt: The two stars on the sky at quadrature, mid-transit and mid-occultation
+   :class: only-dark
+
+Eccentric orbits
+^^^^^^^^^^^^^^^^
+
+Only the orbital elements change. For a strongly eccentric orbit raise
+``orbit_resolution_points``, since the orbit is interpolated linearly
+between the precomputed points:
+
+.. code-block:: python
+
+    ecc_orbit = dict(orbit, ecc=0.3, omega=np.deg2rad(60.0), orbit_resolution_points=400)
+    ecc_binary = add_orbit(Binary.from_bodies(f_star, k_star), **ecc_orbit)
+    ecc_eclipses = find_binary_eclipses(ecc_binary)
+
+The eclipses now fall at phases 0.044 and 0.642 (counted from periastron),
+0.599 of a period apart instead of 0.5. They last 3.6 and 6.0 hours, because
+the stars move faster near periastron. The RV curves lose their sinusoidal
+shape (dashed: the circular orbit):
+
+.. image:: ../img/binary_eccentric.png
+   :width: 700
+   :alt: Light curve and RV curves of the same binary on an e = 0.3 orbit
+   :class: only-light
+
+.. image:: ../img/binary_eccentric_dark.png
+   :width: 700
+   :alt: Light curve and RV curves of the same binary on an e = 0.3 orbit
+   :class: only-dark
+
+Rotating components and the Rossiter-McLaughlin effect
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Add rotation to the meshes before building the binary. The orbit moves each
+mesh rigidly and keeps its rotational velocity field, so line profiles are
+broadened and, during eclipses, distorted.
+
+To align the spins with the orbit, take the orbital angular-momentum
+direction from the precomputed orbit. SPICE stars spin *clockwise* about
+``rotation_axis``: their angular momentum points along ``-rotation_axis``
+(see :func:`~spice.models.mesh_transform.add_rotation`). A prograde,
+aligned spin therefore needs ``rotation_axis=-normal``:
+
+.. code-block:: python
+
+    from spice.models.mesh_transform import add_rotation
+
+    r = np.asarray(binary.body2_centers - binary.body1_centers)
+    v = np.asarray(binary.body2_velocities - binary.body1_velocities)
+    normal = np.cross(r, v).mean(axis=0)
+    normal /= np.linalg.norm(normal)        # orbital angular momentum
+
+    def v_sync(radius):
+        """Equatorial velocity of synchronous rotation [km/s]."""
+        return 2 * np.pi * radius * 695700.0 / (P_days * 86400.0)
+
+    f_spin = add_rotation(f_star, v_sync(1.6), rotation_axis=jnp.asarray(-normal))   # 32.4 km/s
+    k_spin = add_rotation(k_star, v_sync(0.9), rotation_axis=jnp.asarray(-normal))   # 18.2 km/s
+    spin_binary = add_orbit(Binary.from_bodies(f_spin, k_spin), **orbit)
+
+Synthesise each component separately; the observed spectrum is their sum.
+The centroid of a component's line is the RV an observer would measure for
+that star (after disentangling, in practice). Subtracting the star's orbital
+RV leaves the Rossiter-McLaughlin anomaly. It is non-zero only while part of
+the rotating disc is hidden:
+
+.. code-block:: python
+
+    line_wl = np.linspace(5495.0, 5505.0, 500)
+
+    def centroid_rv(m):
+        flux, cont = np.asarray(simulate_observed_flux(emu.intensity, m, np.log10(line_wl))).T
+        depth = 1.0 - flux / cont
+        return 299792.458 * (np.sum(line_wl * depth) / np.sum(depth) - 5500.0) / 5500.0
+
+    f_rm, k_rm = evaluate_orbit_at_times(spin_binary, t_eclipse)   # epochs across the eclipses
+    rm_f = [centroid_rv(a) - orbital_rv(a) for a in f_rm]
+    rm_k = [centroid_rv(b) - orbital_rv(b) for b in k_rm]
+
+.. image:: ../img/binary_rossiter_mclaughlin.png
+   :width: 760
+   :alt: Trailed spectrum of the double-lined binary and the Rossiter-McLaughlin RV anomaly in both eclipses
+   :class: only-light
+
+.. image:: ../img/binary_rossiter_mclaughlin_dark.png
+   :width: 760
+   :alt: Trailed spectrum of the double-lined binary and the Rossiter-McLaughlin RV anomaly in both eclipses
+   :class: only-dark
+
+Left: the composite line over one orbit, with the broad F-star line and the
+weaker K-star line crossing at the conjunctions, where the two lines overlap
+and the composite line is deepest. Right: the
+anomaly. The K star crossing the F star gives ±5.6 km/s. While it
+disappears behind the F star, the K star's own anomaly reaches ±12.5 km/s,
+and there is no line to measure during totality. Both curves show a
+redshift first: the approaching limb is covered first, as expected for
+prograde spin.
+
+The reflection effect
+^^^^^^^^^^^^^^^^^^^^^
+
+Each star heats the side of its companion that faces it. Pass
+:class:`~spice.models.irradiation.IrradiationSettings` to the orbit
+functions, and every epoch is heated from the intrinsic models:
+
+.. code-block:: python
+
+    from spice.models import IrradiationSettings, EDDINGTON_LD
+
+    settings = IrradiationSettings(
+        teff_index1=0,                 # Teff column of both stars
+        albedo1=0.4, albedo2=0.4,      # convective envelopes
+        ld_law1=EDDINGTON_LD[0], ld_coeffs1=EDDINGTON_LD[1],
+    )
+    f_hot, k_hot = evaluate_orbit_at_times(binary, times, irradiation=settings)
+
+.. image:: ../img/binary_reflection.png
+   :width: 600
+   :alt: Difference between the irradiated and non-irradiated V light curves of the F + K binary
+   :class: only-light
+
+.. image:: ../img/binary_reflection_dark.png
+   :width: 600
+   :alt: Difference between the irradiated and non-irradiated V light curves of the F + K binary
+   :class: only-dark
+
+For this 2.5-day pair the K star's facing side warms by only about 65 K,
+and the system is up to 3.6 mmag brighter. The hump peaks around phase
+0.75, when the K star's heated side faces us, and vanishes while the F star
+hides it. Outside that eclipse the system stays about 1 mmag brighter, with
+a slight extra rise near phase 0.25, when the F star's heated side faces us.
+In tighter, more unequal pairs the effect dominates the light curve: see
+the sdB + dM example, the physics, and the parameter choices in
+:doc:`irradiation`.
+
+These meshes are spheres. In a close pair, tidal distortion adds ellipsoidal
+variation of a similar or larger size, which this example leaves out. Use
+Roche meshes from PHOEBE (below) when it matters; they can be irradiated
+too.
+
 PHOEBE binaries
 ---------------
 

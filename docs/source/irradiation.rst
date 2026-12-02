@@ -90,6 +90,9 @@ eclipses it):
 
 (``tutorial/showcase/irradiation/animation/reflection_animation.py``.)
 
+For an ordinary detached pair, where the effect is a few mmag, see the F + K
+worked example in :doc:`binaries`.
+
 ``evaluate_orbit`` and ``evaluate_orbit_at_times_stacked`` take the same
 argument. To heat a pair you evaluated yourself, call
 :func:`~spice.models.irradiation.irradiate_binary` (or
