@@ -5,6 +5,15 @@ _lazy_imports = {
     "icosphere": ".mesh_generation",
     # mesh_model.py
     "IcosphereModel": ".mesh_model",
+    # roche.py
+    "RocheModel": ".roche",
+    "roche_potential": ".roche",
+    "critical_potential": ".roche",
+    "critical_requiv": ".roche",
+    "roche_eccentric_shape": ".roche",
+    "lagrange_l1": ".roche",
+    "semi_major_axis": ".roche",
+    "eggleton_roche_lobe_radius": ".roche",
     "MeshModel": ".mesh_model",
     # spots.py
     "add_spot": ".spots",

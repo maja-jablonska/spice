@@ -85,12 +85,14 @@ def mesh_normals(mesh, normals: str = "auto") -> Float[Array, "n_mesh_elements 3
             :attr:`MeshModel.mus` uses; exact for spheres), ``"geometric"``
             (the true facet normal from the triangle's vertices; needed for
             tidally or rotationally distorted and non-radially pulsating
-            surfaces), or ``"auto"``: geometric for PHOEBE models (Roche
-            meshes), radial for SPICE meshes.
+            surfaces), or ``"auto"``: geometric for PHOEBE models and
+            :class:`~spice.models.roche.RocheModel` (Roche meshes), radial for
+            other SPICE meshes.
     """
     if normals not in NORMALS:
         raise ValueError(f"normals must be one of {NORMALS}, got {normals!r}")
-    if _is_phoebe(mesh) or normals == "geometric":
+    if _is_phoebe(mesh) or normals == "geometric" or (
+            normals == "auto" and getattr(mesh, "roche_parameters", None) is not None):
         return _face_geometry(mesh.mesh_elements, mesh.centers)[0]
     d = mesh.d_centers + mesh.center_pulsation_offsets
     return d / (jnp.linalg.norm(d, axis=1, keepdims=True) + 1e-12)

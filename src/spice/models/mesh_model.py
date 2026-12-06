@@ -98,8 +98,9 @@ MeshModelNamedTuple = namedtuple("MeshModel",
                                   "max_pulsation_mode", "max_fourier_order", "spherical_harmonics_parameters",
                                   "pulsation_periods", "fourier_series_parameters",
                                   "pulsation_axes", "pulsation_angles", "override_log_g",
-                                  "pulsation_travelling"],
-                                 defaults=(False, None))
+                                  "pulsation_travelling",
+                                  "roche_parameters", "body_frame", "roche_shape"],
+                                 defaults=(False, None, None, None, None))
 
 
 class MeshModel(Model, MeshModelNamedTuple):
@@ -190,6 +191,16 @@ class MeshModel(Model, MeshModelNamedTuple):
     # Per mode: 0 standing, -1 prograde, +1 retrograde (sense of azimuthal motion
     # about rotation_axis; SPICE stars spin clockwise about it). None = all standing.
     pulsation_travelling: Optional[Float[Array, "n_puls_orders"]]
+
+    # Tidally distorted (Roche) bodies only; None for spherical meshes.
+    # roche_parameters = [q, F, a, omega_rot, potential, d, beta, teff_index]
+    # (d = current separation / a); body_frame maps the Roche frame (x to the
+    # companion, z along the orbital angular momentum) to the world frame;
+    # roche_shape is the eccentric-orbit shape table (a dict), or None.
+    # See spice.models.roche.
+    roche_parameters: Optional[Float[Array, "8"]]
+    body_frame: Optional[Float[Array, "3 3"]]
+    roche_shape: Optional[dict]
 
     @property
     def areas(self) -> Float[Array, "n_mesh_elements"]:

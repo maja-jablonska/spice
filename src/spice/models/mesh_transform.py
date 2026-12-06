@@ -61,6 +61,10 @@ def _is_phoebe_model(mesh: MeshModel) -> bool:
     return phoebe_model_class is not None and isinstance(mesh, phoebe_model_class)
 
 
+def _is_roche(mesh) -> bool:
+    return getattr(mesh, "roche_parameters", None) is not None
+
+
 @jax.jit
 def _transform(mesh: MeshModel, vector: ArrayLike) -> MeshModel:
     return mesh._replace(center=vector)
@@ -300,6 +304,10 @@ def add_rotation(mesh: MeshModel,
     if _is_phoebe_model(mesh):
         raise ValueError(
             "PHOEBE models are read-only in SPICE - the rotation is already evaluated in the PHOEBE model.")
+    if _is_roche(mesh):
+        raise ValueError(
+            "RocheModel rotation is the synchronous rotation set by syncpar at construction; "
+            "it is turned along the orbit by evaluate_orbit.")
     if rotation_axis is None:
         # Derive the default from the mesh's own line of sight rather than a
         # module constant, so it can never come out parallel to it. A parallel
@@ -404,6 +412,10 @@ def evaluate_rotation(mesh: MeshModel, t: float) -> MeshModel:
     if _is_phoebe_model(mesh):
         raise ValueError(
             "PHOEBE models are read-only in SPICE - the rotation is already evaluated in the PHOEBE model.")
+    if _is_roche(mesh):
+        raise ValueError(
+            "RocheModel rotation is the synchronous rotation set by syncpar at construction; "
+            "it is turned along the orbit by evaluate_orbit.")
     return _evaluate_rotation(mesh, t)
 
 

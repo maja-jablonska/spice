@@ -12,6 +12,7 @@ from spice.models.model import Model
 from spice.models.mesh_transform import transform, evaluate_body_orbit
 from spice.models.orbit_utils import get_orbit_jax, warn_if_epoch_precision_lost
 from spice.models.mesh_view import resolve_occlusion
+from spice.models.roche import is_roche, orient_roche, check_roche_orbit, roche_eccentric_shape, reshape_roche
 
 import jaxkd as jk
 
@@ -361,7 +362,31 @@ def add_orbit(binary: Binary,
         raise ValueError("PhoebeBinary objects are read-only - the orbit information is already added.")
     else:
         warn_if_epoch_precision_lost(P, T, reference_time)
+        check_roche_orbit(binary.body1, binary.body2, P, ecc)
+        check_roche_orbit(binary.body2, binary.body1, P, ecc)
+        binary = binary._replace(body1=_roche_for_eccentricity(binary.body1, ecc),
+                                 body2=_roche_for_eccentricity(binary.body2, ecc))
         return _add_orbit(binary, P, ecc, T, i, omega, Omega, mean_anomaly, reference_time, vgamma, orbit_resolution_points)
+
+
+def _roche_for_eccentricity(body, ecc):
+    """Attach (or drop) the eccentric-orbit shape table of a Roche body."""
+    if not is_roche(body):
+        return body
+    e = _concrete_float(ecc)
+    if e == 0.0:
+        return body._replace(roche_shape=None)
+    table = body.roche_shape
+    if table is not None and e is not None and _concrete_float(table["ecc"]) == e:
+        return body          # already built for this orbit (e.g. with more nodes)
+    return roche_eccentric_shape(body, ecc)
+
+
+def _concrete_float(x):
+    try:
+        return float(x)
+    except Exception:
+        return None
 
 
 @jax.jit
@@ -398,7 +423,22 @@ def _interpolate_orbit(binary: Binary, time: ArrayLike) -> Tuple[Model, Model]:
         transform(binary.body2, binary.body2.center + body2_center),
         body2_velocity
     )
-    
+
+    # Tidally distorted bodies keep their long axis on the line of centres.
+    # On an eccentric orbit they are first re-shaped for the current separation
+    # (the shape table is not carried into the per-epoch meshes).
+    separation = body2_center - body1_center
+    angular_momentum = jnp.cross(separation, body2_velocity - body1_velocity)
+    distance = jnp.linalg.norm(separation)
+    if is_roche(body1):
+        if body1.roche_shape is not None:
+            body1 = reshape_roche(body1, distance)._replace(roche_shape=None)
+        body1 = orient_roche(body1, separation, angular_momentum)
+    if is_roche(body2):
+        if body2.roche_shape is not None:
+            body2 = reshape_roche(body2, distance)._replace(roche_shape=None)
+        body2 = orient_roche(body2, -separation, angular_momentum)
+
     return body1, body2
 
 
@@ -464,11 +504,11 @@ def v_evaluate_orbit(binary: Binary, times: ArrayLike, n_neighbors1: int, n_neig
 
     # Transpose the tree structure to get a list of models
     return jax.tree_util.tree_transpose(
-        outer_treedef=jax.tree_util.tree_structure(binary.body1),
+        outer_treedef=jax.tree_util.tree_structure(result_body1),
         inner_treedef=jax.tree_util.tree_structure([0 for _ in range(len(times))]),
         pytree_to_transpose=body1_list
     ), jax.tree_util.tree_transpose(
-        outer_treedef=jax.tree_util.tree_structure(binary.body2),
+        outer_treedef=jax.tree_util.tree_structure(result_body2),
         inner_treedef=jax.tree_util.tree_structure([0 for _ in range(len(times))]),
         pytree_to_transpose=body2_list
     )

@@ -166,6 +166,34 @@ IcosphereModel
       :param log_g_index: Index of the log g parameter in parameters array. Only needed when no name in parameter_names matches one of the recognized log g names (see LOG_G_NAMES)
       :return: An instance of IcosphereModel initialized with the specified properties
 
+RocheModel
+~~~~~~~~~~
+See :ref:`the Roche section of the binaries page <tidally-distorted-roche-components>`.
+
+.. autoclass:: spice.models.roche.RocheModel
+   :members: construct, normals, mus, log_gs, mass_ratio, syncpar, separation, potential
+   :show-inheritance:
+
+.. autofunction:: spice.models.roche.critical_requiv
+
+.. autofunction:: spice.models.roche.critical_potential
+
+.. autofunction:: spice.models.roche.lagrange_l1
+
+.. autofunction:: spice.models.roche.roche_potential
+
+.. autofunction:: spice.models.roche.roche_gradient
+
+.. autofunction:: spice.models.roche.semi_major_axis
+
+.. autofunction:: spice.models.roche.eggleton_roche_lobe_radius
+
+.. autofunction:: spice.models.roche.orient_roche
+
+.. autofunction:: spice.models.roche.roche_eccentric_shape
+
+.. autofunction:: spice.models.roche.reshape_roche
+
 Constants
 ~~~~~~~~~
 .. data:: spice.models.mesh_model.LOG_G_NAMES
