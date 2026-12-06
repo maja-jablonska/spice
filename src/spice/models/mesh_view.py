@@ -1,7 +1,7 @@
 import jax
 import jax.numpy as jnp
 
-from spice.models.utils import cast_to_los
+from spice.models.utils import cast_to_los, cast_to_normal_plane
 from .mesh_model import MeshModel
 from spice.geometry import clip
 from functools import partial
@@ -310,7 +310,15 @@ def resolve_occlusion(m_occluded: MeshModel, m_occluder: MeshModel, n_neighbors:
     m_occluder_center_z = cast_to_los(m_occluder.center, m_occluder.los_vector)
     m_occluded_center_z = cast_to_los(m_occluded.center, m_occluded.los_vector)
     resolve = _resolve_occlusion_from_occluder if from_occluder else _resolve_occlusion
-    o = jax.lax.cond(jnp.all(m_occluder_center_z>m_occluded_center_z),
+    # Skip the clipping unless the occluder is in front *and* the two projected
+    # bodies can overlap on the sky (bounding discs about the projected centres).
+    # (an unpositioned mesh stores its centre as the scalar 0)
+    occluder_sky = cast_to_normal_plane(jnp.broadcast_to(m_occluder.center, (3,)), m_occluder.los_vector)
+    occluded_sky = cast_to_normal_plane(jnp.broadcast_to(m_occluded.center, (3,)), m_occluded.los_vector)
+    extent_occluder = jnp.max(jnp.linalg.norm(m_occluder.cast_vertices - occluder_sky, axis=-1))
+    extent_occluded = jnp.max(jnp.linalg.norm(m_occluded.cast_vertices - occluded_sky, axis=-1))
+    discs_touch = jnp.linalg.norm(occluder_sky - occluded_sky) <= extent_occluder + extent_occluded
+    o = jax.lax.cond(jnp.all(m_occluder_center_z>m_occluded_center_z) & discs_touch,
                      lambda: resolve(m_occluded, m_occluder, n_neighbors),
                      lambda: jnp.zeros_like(m_occluded.occluded_areas, dtype=_float_dtype()))
     return m_occluded._replace(

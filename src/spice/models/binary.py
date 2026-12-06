@@ -428,14 +428,19 @@ def v_evaluate_orbit_stacked(binary: Binary, times: ArrayLike, n_neighbors1: int
                              from_occluder1: bool = False, from_occluder2: bool = False) -> Tuple[Model, Model]:
     """Evaluate the orbit at multiple times, returning stacked-pytree models.
 
-    Each leaf of the returned models has a leading dimension of ``len(times)``.
-    This is the natural output of the underlying ``jax.vmap`` and is suitable
-    for further vmapping (e.g. batching ``simulate_observed_flux`` over time).
+    Each leaf of the returned models has a leading dimension of ``len(times)``,
+    suitable for further vmapping (e.g. batching ``simulate_observed_flux`` over time).
+
+    The epochs run one after another (``lax.map``), not batched (``vmap``):
+    under ``vmap`` the occlusion ``cond`` in :func:`resolve_occlusion` becomes a
+    select, so the full polygon clipping would run at every epoch for both
+    bodies, even out of eclipse. Sequentially only the epochs whose sky discs
+    overlap pay for it, for the body behind.
     """
-    return jax.vmap(
+    return jax.lax.map(
         lambda t: _evaluate_orbit(binary, t, n_neighbors1=n_neighbors1, n_neighbors2=n_neighbors2,
-                                  from_occluder1=from_occluder1, from_occluder2=from_occluder2)
-    )(times)
+                                  from_occluder1=from_occluder1, from_occluder2=from_occluder2),
+        jnp.asarray(times))
 
 
 def v_evaluate_orbit(binary: Binary, times: ArrayLike, n_neighbors1: int, n_neighbors2: int,
