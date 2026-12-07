@@ -34,3 +34,24 @@ def test_sequential_epochs_match_batched_evaluation():
     np.testing.assert_allclose(seq_occ, ref_occ, rtol=1e-12, atol=1e-14)
     assert np.sum(seq_occ > 0) >= 2            # eclipses are present
     assert np.sum(seq_occ == 0) >= 20          # and most epochs are out of eclipse
+
+
+def test_measured_neighbour_count_gives_exact_central_eclipse():
+    """A 0.7 R sphere centred on a 1 R one hides exactly 0.49 of its projected area.
+
+    The old density estimate (k = 24 floor) left this 2.7e-4 short at 5120
+    faces and 1.1e-3 short at 20480: it ignored the occluder faces' own size
+    and the dense limb slivers, whose count grows with resolution.
+    """
+    from spice.models.binary import _choose_occlusion_search
+    from spice.models.mesh_transform import transform
+    from spice.models.mesh_view import resolve_occlusion
+
+    los = jnp.array([0.0, 0.0, -1.0])
+    star = get_mesh_view(IcosphereModel.construct(5120, 1.0, 1.0, [6000.0], ["teff"]), los)
+    front = IcosphereModel.construct(5120, 0.7, 0.7, [4500.0], ["teff"])
+    k, from_occluder = _choose_occlusion_search(star, get_mesh_view(front, los))
+    front = get_mesh_view(transform(front, jnp.array([0.0, 0.0, 10.0])), los)
+    hidden = resolve_occlusion(star, front, n_neighbors=k, from_occluder=from_occluder)
+    fraction = float(jnp.sum(hidden.occluded_areas) / jnp.sum(star.visible_cast_areas))
+    assert abs(fraction - 0.49) < 1e-6
