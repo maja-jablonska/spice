@@ -62,6 +62,12 @@ The following table shows the number of faces for different refinement levels:
      - 20480
 
 
+Every mesh is scaled to the volume of the star it represents, so its faceted
+surface has slightly more area than the star and fluxes come out 0.4% too bright
+at 320 faces, 0.1% at 1280 and 0.025% at 5120.
+:func:`~spice.models.mesh_model.correct_area_excess` removes this; see
+"Flux accuracy and out-of-eclipse normalisation" in :doc:`performance`.
+
 The mesh stores parameters for each face. A scalar (one parameter) or
 1-D list/array is broadcast to all faces; a 2-D array provides one row per
 face. Inputs are converted to the active JAX floating-point dtype.
