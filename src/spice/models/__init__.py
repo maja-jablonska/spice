@@ -15,6 +15,7 @@ _lazy_imports = {
     "semi_major_axis": ".roche",
     "eggleton_roche_lobe_radius": ".roche",
     "MeshModel": ".mesh_model",
+    "correct_area_excess": ".mesh_model",
     # spots.py
     "add_spot": ".spots",
     "add_spots": ".spots",

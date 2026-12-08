@@ -299,7 +299,8 @@ def add_rotation(mesh: MeshModel,
         MeshModel: The mesh model with updated rotation parameters.
 
     Raises:
-        ValueError: If the mesh model is an instance of PhoebeModel, indicating it is read-only.
+        ValueError: If the mesh model is an instance of PhoebeModel, indicating it is read-only,
+            or a RocheModel, whose rotation is set by ``syncpar`` at construction.
     """
     if _is_phoebe_model(mesh):
         raise ValueError(
@@ -407,7 +408,8 @@ def evaluate_rotation(mesh: MeshModel, t: float) -> MeshModel:
         MeshModel: The mesh model with updated rotation parameters.
 
     Raises:
-        ValueError: If the mesh model is an instance of PhoebeModel, indicating it is read-only.
+        ValueError: If the mesh model is an instance of PhoebeModel, indicating it is read-only,
+            or a RocheModel, whose rotation is set by ``syncpar`` at construction.
     """
     if _is_phoebe_model(mesh):
         raise ValueError(

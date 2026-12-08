@@ -228,6 +228,8 @@ matching the active precision setting.
 
 .. autofunction:: spice.models.mesh_model.calculate_log_gs
 
+.. autofunction:: spice.models.mesh_model.correct_area_excess
+
 .. autofunction:: spice.models.mesh_generation.icosphere
 
 
