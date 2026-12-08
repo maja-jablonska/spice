@@ -11,6 +11,7 @@ except Exception:
         """Placeholder when PHOEBE is not installed or broken."""
         pass
 from .mesh_model import MeshModel
+from .roche import edits_base_teff
 from .utils import spherical_harmonic_with_tilt, rotation_axis_frame
 
 from jaxtyping import Array, Int, Float
@@ -138,6 +139,7 @@ def _add_spherical_harmonic_spot_with_tilt(mesh: MeshModel,
         mesh.parameters[:, param_index] + spot_parameters))
 
 
+@edits_base_teff
 def add_spherical_harmonic_spot(mesh: MeshModel,
                                 m_order: Union[Int, Float],
                                 l_degree: Union[Int, Float],
@@ -147,6 +149,10 @@ def add_spherical_harmonic_spot(mesh: MeshModel,
                                 tilt_angle: Float = None) -> MeshModel:
     """
     Add a spherical harmonic variation to a parameter of the mesh model, effectively creating a spot-like feature.
+
+    On a gravity-darkened :class:`~spice.models.roche.RocheModel` a Teff edit acts on the
+    intrinsic ``base_teff`` and the Teff column is darkened again (see "Effective
+    temperature" in the binaries docs); with ``override_teff=True`` it sets the column.
 
     This function applies a spherical harmonic function to modify a specific parameter of the mesh model,
     creating a pattern that can represent various surface features like spots or temperature variations.
@@ -204,6 +210,7 @@ def _add_spot(mesh: MeshModel,
     )
 
 
+@edits_base_teff
 def add_spot(mesh: MeshModel,
              spot_center_theta: float,
              spot_center_phi: float,
@@ -213,6 +220,10 @@ def add_spot(mesh: MeshModel,
              smoothness: float = 0.0) -> MeshModel:
     """
     Add a spot to a mesh model based on spherical coordinates and smoothness parameters.
+
+    On a gravity-darkened :class:`~spice.models.roche.RocheModel` a Teff edit acts on the
+    intrinsic ``base_teff`` and the Teff column is darkened again (see "Effective
+    temperature" in the binaries docs); with ``override_teff=True`` it sets the column.
 
     This function applies a modification to the mesh model's parameters to simulate the presence of a spot. The spot
     is defined by its center (in spherical coordinates), its radius, and a differential parameter that quantifies the
@@ -242,6 +253,7 @@ def add_spot(mesh: MeshModel,
                          parameter_delta, parameter_index, smoothness)
 
 
+@edits_base_teff
 def add_spots(mesh: MeshModel,
               spot_center_thetas: Float[Array, "n_spots"],
               spot_center_phis: Float[Array, "n_spots"],
@@ -251,6 +263,10 @@ def add_spots(mesh: MeshModel,
               smoothness: Float[Array, "n_spots"] = None) -> MeshModel:
     """
     Add multiple spots to a mesh model based on spherical coordinates and smoothness parameters.
+
+    On a gravity-darkened :class:`~spice.models.roche.RocheModel` a Teff edit acts on the
+    intrinsic ``base_teff`` and the Teff column is darkened again (see "Effective
+    temperature" in the binaries docs); with ``override_teff=True`` it sets the column.
 
     This function applies modifications to the mesh model's parameters to simulate the presence of multiple spots.
     Each spot is defined by its center (in spherical coordinates), its radius, and a differential parameter that
@@ -340,6 +356,7 @@ def _add_spherical_harmonic_spots_with_tilt(mesh: MeshModel,
     return updated_mesh
 
 
+@edits_base_teff
 def add_spherical_harmonic_spots(mesh: MeshModel,
                                  m_orders: Float[Array, "n_orders"],
                                  n_degrees: Float[Array, "n_orders"],
@@ -349,6 +366,10 @@ def add_spherical_harmonic_spots(mesh: MeshModel,
                                  tilt_angles: Optional[Float[Array, "n_orders"]] = None) -> MeshModel:
     """
     Add multiple spherical harmonic spots to a mesh model.
+
+    On a gravity-darkened :class:`~spice.models.roche.RocheModel` a Teff edit acts on the
+    intrinsic ``base_teff`` and the Teff column is darkened again (see "Effective
+    temperature" in the binaries docs); with ``override_teff=True`` it sets the column.
 
     This function iteratively applies spherical harmonic modifications to a mesh model based on the provided parameters.
     Each spot is defined by spherical harmonic indices (m_order, n_degree), a parameter delta indicating the modification strength,

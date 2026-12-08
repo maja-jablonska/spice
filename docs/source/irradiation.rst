@@ -60,6 +60,12 @@ heating never compounds:
     )
     primaries, secondaries = evaluate_orbit_at_times(binary, times, irradiation=settings)
 
+For a single epoch, :func:`~spice.models.irradiation.run_heating` takes two
+evaluated models and returns the heated pair, with the same settings or
+keyword arguments: ``b1, b2 = run_heating(b1, b2, settings)``. For Roche stars
+it starts from the intrinsic, gravity-darkened Teff (see "Effective
+temperature" in :doc:`binaries`), so calling it twice does not heat twice.
+
 The heated models go into :func:`~spice.spectrum.simulate_observed_flux` like
 any other. For this HW Vir-like pair the M dwarf's facing side reaches
 12,700 K and the V-band reflection hump is 0.12 mag:

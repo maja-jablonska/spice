@@ -10,6 +10,8 @@ _lazy_imports = {
     "roche_potential": ".roche",
     "critical_potential": ".roche",
     "critical_requiv": ".roche",
+    "run_darkening": ".roche",
+    "run_heating": ".irradiation",
     "roche_eccentric_shape": ".roche",
     "lagrange_l1": ".roche",
     "semi_major_axis": ".roche",

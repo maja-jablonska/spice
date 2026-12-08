@@ -103,8 +103,8 @@ MeshModelNamedTuple = namedtuple("MeshModel",
                                   "pulsation_axes", "pulsation_angles", "override_log_g",
                                   "pulsation_travelling",
                                   "roche_parameters", "body_frame", "roche_shape",
-                                  "area_correction"],
-                                 defaults=(False, None, None, None, None, 1.0))
+                                  "area_correction", "base_teff"],
+                                 defaults=(False, None, None, None, None, 1.0, None))
 
 
 class MeshModel(Model, MeshModelNamedTuple):
@@ -209,6 +209,12 @@ class MeshModel(Model, MeshModelNamedTuple):
     # Ratio of the true surface area to the faceted mesh's (1.0 = no correction);
     # set by correct_area_excess and applied to areas and visible_cast_areas.
     area_correction: float
+
+    # Gravity-darkened (Roche) bodies only: Teff of each element before gravity
+    # darkening. The Teff column is derived from it whenever the geometry
+    # changes; None when there is no darkening to apply (override_teff, or no
+    # Teff column). See spice.models.roche.
+    base_teff: Optional[Float[Array, "n_mesh_elements"]]
 
     @property
     def areas(self) -> Float[Array, "n_mesh_elements"]:

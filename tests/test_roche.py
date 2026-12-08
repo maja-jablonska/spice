@@ -328,3 +328,94 @@ def test_eccentric_binary_evaluates_at_many_times(eccentric_binary):
     r_peri = np.linalg.norm(np.asarray(b1s[0].d_vertices), axis=1).max()
     r_apo = np.linalg.norm(np.asarray(b1s[1].d_vertices), axis=1).max()
     assert r_peri > r_apo
+
+
+# ---------------------------------------------------------------------------
+# Intrinsic Teff (base_teff), override_teff, run_darkening
+# ---------------------------------------------------------------------------
+
+def _scale(m):
+    from spice.models.roche import _darkening_scale
+    return np.asarray(_darkening_scale(m.log_gs, m.base_areas, m.roche_parameters[6]))
+
+
+def test_teff_column_is_the_darkened_base_teff(star):
+    np.testing.assert_array_equal(star.base_teff, 8000.0)
+    np.testing.assert_allclose(star.parameters[:, 0], 8000.0 * _scale(star), rtol=1e-14)
+
+
+def test_update_parameter_sets_the_intrinsic_teff(star):
+    from spice.models.mesh_transform import update_parameter
+    m = update_parameter(star, "teff", 7000.0, ["teff", "logg"])
+    np.testing.assert_array_equal(m.base_teff, 7000.0)
+    np.testing.assert_allclose(m.parameters[:, 0], star.parameters[:, 0] * 7.0 / 8.0, rtol=1e-14)
+    np.testing.assert_array_equal(m.parameters[:, 1], star.parameters[:, 1])   # log g untouched
+    # differentiable: d sum(A T^4) / d Teff = 4 Teff^3 sum(A)
+    lum = jax.grad(lambda t: jnp.sum(star.base_areas * update_parameter(star, 0, t).parameters[:, 0] ** 4))
+    assert float(lum(7000.0)) == pytest.approx(4 * 7000.0 ** 3 * float(jnp.sum(star.base_areas)), rel=1e-10)
+
+
+def test_spots_on_an_eccentric_binary_survive_every_epoch(eccentric_binary):
+    from spice.models.spots import add_spot
+    spotted = eccentric_binary._replace(body1=add_spot(eccentric_binary.body1, np.deg2rad(60.0), 0.0, 20.0,
+                                                       -1500.0, 0))
+    ratio = np.asarray(spotted.body1.base_teff) / 8000.0
+    assert ratio.min() < 0.9
+    for phase in (0.0, 0.3, 0.5):
+        plain, _ = evaluate_orbit(eccentric_binary, phase * DAY)
+        spot, _ = evaluate_orbit(spotted, phase * DAY)
+        np.testing.assert_allclose(spot.parameters[:, 0], plain.parameters[:, 0] * ratio, rtol=1e-12)
+
+
+def test_override_teff_keeps_the_column_as_passed():
+    from spice.models.mesh_transform import update_parameter
+    n = 1280
+    base = _star(n=n)
+    teff_map = 7000.0 + 500.0 * np.asarray(base.d_centers)[:, 0]
+    params = np.stack([teff_map, np.full(n, 4.0)], axis=1)
+    p = DAY
+    b1 = RocheModel.construct(n, 1.5, 2.0, 1.0, params, ["teff", "logg"], period=p, override_teff=True)
+    b2 = RocheModel.construct(320, 1.0, 1.0, 2.0, [5500.0], ["teff"], period=p)
+    assert b1.base_teff is None
+    np.testing.assert_array_equal(b1.parameters[:, 0], teff_map)
+    binary = add_orbit(Binary.from_bodies(b1, b2), P=p, ecc=ECC, T=0.0, i=np.deg2rad(75.0), omega=0.0,
+                       Omega=0.0, mean_anomaly=0.0, reference_time=0.0, vgamma=0.0, orbit_resolution_points=400)
+    e1, _ = evaluate_orbit(binary, 0.0)
+    np.testing.assert_array_equal(e1.parameters[:, 0], teff_map)
+    assert float(jnp.ptp(e1.parameters[:, 1])) > 0                       # log g still follows the shape
+    np.testing.assert_array_equal(update_parameter(b1, 0, 6000.0).parameters[:, 0], 6000.0)
+
+
+def test_gravity_darkening_exponent_can_be_set_and_fitted(star):
+    from spice.models import run_darkening
+    np.testing.assert_allclose(run_darkening(star, 0.0).parameters[:, 0], 8000.0, rtol=1e-14)
+    np.testing.assert_allclose(run_darkening(star, 0.32).parameters, star.parameters, rtol=1e-14)
+    hot = jnp.argmax(star.parameters[:, 0])
+    f = lambda b: run_darkening(star, b).parameters[hot, 0]
+    h = 1e-5
+    assert float(jax.grad(f)(1.0)) == pytest.approx(float((f(1.0 + h) - f(1.0 - h)) / (2 * h)), rel=1e-6)
+    assert float(jax.grad(f)(1.0)) > 0
+
+
+def test_run_darkening_needs_a_base_for_override_meshes():
+    from spice.models import run_darkening
+    m = _star(n=320, override_teff=True)
+    with pytest.raises(ValueError, match="override_teff"):
+        run_darkening(m)
+    d = run_darkening(m, base_teff=8000.0)
+    np.testing.assert_allclose(d.parameters[:, 0], _star(n=320).parameters[:, 0], rtol=1e-14)
+    with pytest.raises(ValueError, match="RocheModel"):
+        run_darkening(IcosphereModel.construct(320, 1.0, 1.0, [6000.0], ["teff"]))
+
+
+def test_run_heating_starts_from_the_intrinsic_teff(roche_binary):
+    from spice.models import run_heating
+    b1, b2 = evaluate_orbit(roche_binary, 0.25 * DAY)
+    h1, h2 = run_heating(b1, b2, albedo1=1.0, albedo2=0.6, n_iterations=2)
+    ref1, ref2 = mutual_irradiation(b1, b2, 0, albedo1=1.0, albedo2=0.6, n_iterations=2)
+    # equal up to rounding: run_heating re-darkens from base_teff first
+    np.testing.assert_allclose(h1.parameters, ref1.parameters, rtol=1e-12)
+    np.testing.assert_allclose(h2.parameters, ref2.parameters, rtol=1e-12)
+    assert float(jnp.max(h2.parameters[:, 0] - b2.parameters[:, 0])) > 10.0   # heated
+    again1, again2 = run_heating(h1, h2, albedo1=1.0, albedo2=0.6, n_iterations=2)
+    np.testing.assert_allclose(again2.parameters, h2.parameters, rtol=1e-12)  # not heated twice

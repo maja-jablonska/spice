@@ -194,6 +194,8 @@ See :ref:`the Roche section of the binaries page <tidally-distorted-roche-compon
 
 .. autofunction:: spice.models.roche.reshape_roche
 
+.. autofunction:: spice.models.roche.run_darkening
+
 Constants
 ~~~~~~~~~
 .. data:: spice.models.mesh_model.LOG_G_NAMES
@@ -362,6 +364,8 @@ See :doc:`irradiation`.
 .. automodule:: spice.models.irradiation
 
 .. autoclass:: spice.models.irradiation.IrradiationSettings
+
+.. autofunction:: spice.models.irradiation.run_heating
 
 .. autofunction:: spice.models.irradiation.irradiate_binary
 

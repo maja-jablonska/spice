@@ -775,6 +775,55 @@ class IrradiationSettings(NamedTuple):
     batch_size: int = 256
 
 
+def run_heating(body1, body2, settings: Optional[IrradiationSettings] = None, **kwargs):
+    """Heat two bodies by each other's light; returns ``(heated_body1, heated_body2)``.
+
+    The reflection-effect counterpart of :func:`~spice.models.roche.run_darkening`:
+    :func:`mutual_irradiation` with the settings given either as
+    :class:`IrradiationSettings` or as its keyword arguments (not both).
+
+    Heating must start from the intrinsic (un-heated) Teff. For a gravity-darkened
+    :class:`~spice.models.roche.RocheModel` that Teff is rebuilt from ``base_teff``
+    first, so calling this on an already-heated Roche pair gives the same result
+    instead of heating twice, and ``teff_index1``/``teff_index2`` may be left out.
+    Other meshes (spheres, PHOEBE models, ``override_teff=True``) are heated from
+    the Teff column as it is.
+
+    Args:
+        body1, body2: The two models, placed in the same frame (one epoch).
+        settings: Reflection settings; or pass the keyword arguments of
+            :func:`mutual_irradiation` instead.
+
+    Returns:
+        ``(heated_body1, heated_body2)``.
+    """
+    from .roche import _darken, is_roche
+    if settings is not None:
+        if kwargs:
+            raise ValueError("pass either settings or keyword arguments, not both.")
+        kwargs = settings._asdict()
+    body1, body2 = _darken(body1) if is_roche(body1) else body1, _darken(body2) if is_roche(body2) else body2
+    for key, body in (("teff_index1", body1), ("teff_index2", body2)):
+        if kwargs.get(key) is None:
+            index = _roche_teff_index(body)
+            if index is not None:
+                kwargs[key] = index
+    if kwargs.get("teff_index1") is None:
+        raise ValueError("pass teff_index1 (the Teff column of body1).")
+    return mutual_irradiation(body1, body2, **kwargs)
+
+
+def _roche_teff_index(body) -> Optional[int]:
+    rp = getattr(body, "roche_parameters", None)
+    if rp is None:
+        return None
+    try:
+        index = int(rp[7])
+    except Exception:  # traced
+        return None
+    return index if index >= 0 else None
+
+
 def apply_irradiation(body1, body2, settings: IrradiationSettings):
     """Heat one epoch with ``settings`` (see :class:`IrradiationSettings`)."""
     return mutual_irradiation(body1, body2, **settings._asdict())

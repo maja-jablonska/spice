@@ -17,7 +17,8 @@ The model then
 
 - takes ``mus`` from the true facet normals, not the radial direction;
 - takes ``log_gs`` from the Roche potential gradient (tides + rotation);
-- applies von Zeipel gravity darkening, ``T**4 ~ g**beta``, to its Teff column;
+- applies von Zeipel gravity darkening, ``T**4 ~ g**beta``, to its intrinsic
+  Teff (``base_teff``) to fill the Teff column, unless ``override_teff``;
 - carries the rigid rotation velocity field ``F * Omega_orb x r``;
 - is turned by :func:`~spice.models.binary.evaluate_orbit` at every time so its
   tidal bulge points at the companion.
@@ -30,6 +31,7 @@ supported; contact (overflowing) envelopes are not.
 """
 from __future__ import annotations
 
+import functools
 import math
 import warnings
 from typing import List, Optional, Union
@@ -317,6 +319,74 @@ def _darkening_scale(log_gs, areas, beta):
     g_beta = jnp.power(10.0, beta * (log_gs - jnp.max(log_gs)))
     return (g_beta * jnp.sum(areas) / jnp.sum(areas * g_beta)) ** 0.25
 
+def _teff_mask(mesh):
+    teff_index = mesh.roche_parameters[7]
+    return (jnp.arange(mesh.parameters.shape[1]) == teff_index) & (teff_index >= 0)
+
+
+def _darken(mesh):
+    """Write ``base_teff`` times the gravity-darkening factor into the Teff column."""
+    if getattr(mesh, "base_teff", None) is None:
+        return mesh
+    teff = mesh.base_teff * _darkening_scale(mesh.log_gs, mesh.base_areas, mesh.roche_parameters[6])
+    return mesh._replace(parameters=jnp.where(_teff_mask(mesh)[None, :], teff[:, None], mesh.parameters))
+
+
+def edits_base_teff(edit):
+    """Make a parameter-editing function act on ``base_teff`` of gravity-darkened meshes.
+
+    The edit sees a mesh whose Teff column holds the intrinsic (pre-darkening)
+    Teff; whatever it leaves there becomes the new ``base_teff``, and the column
+    is darkened again. Other meshes are passed through unchanged.
+    """
+    @functools.wraps(edit)
+    def wrapper(mesh, *args, **kwargs):
+        if getattr(mesh, "base_teff", None) is None:
+            return edit(mesh, *args, **kwargs)
+        mask = _teff_mask(mesh)[None, :]
+        exposed = mesh._replace(parameters=jnp.where(mask, mesh.base_teff[:, None], mesh.parameters))
+        edited = edit(exposed, *args, **kwargs)
+        base = jnp.sum(jnp.where(mask, edited.parameters, 0.0), axis=1)
+        return _darken(edited._replace(base_teff=base))
+    return wrapper
+
+
+def run_darkening(mesh, beta=None, base_teff=None):
+    """Recompute the gravity-darkened Teff column of a Roche mesh.
+
+    The column becomes ``base_teff * (g**beta sum(A) / sum(A g**beta))**0.25`` for
+    the mesh's current shape. Construction and every eccentric-orbit epoch already
+    do this; call it yourself to change ``beta`` or the intrinsic Teff, or to get
+    the un-heated Teff of an irradiated mesh back. Both may be JAX values, so they
+    can be fitted.
+
+    Args:
+        mesh: a :class:`RocheModel` (or one of its epochs).
+        beta: new bolometric exponent in ``T**4 ~ g**beta`` (PHOEBE ``gravb_bol``);
+            ``None`` keeps the current one.
+        base_teff: new intrinsic Teff, a scalar or one value per element; ``None``
+            keeps ``mesh.base_teff``. Required for a mesh built with
+            ``override_teff=True``, which then becomes darkened like any other.
+
+    Returns:
+        The mesh with its Teff column (and ``base_teff``, ``beta``) updated.
+    """
+    if not is_roche(mesh):
+        raise ValueError("run_darkening needs a RocheModel.")
+    if _concrete(mesh.roche_parameters[7]) is not None and _concrete(mesh.roche_parameters[7]) < 0:
+        raise ValueError("this RocheModel has no Teff column (pass teff_index to construct).")
+    rp = mesh.roche_parameters
+    if beta is not None:
+        mesh = mesh._replace(roche_parameters=rp.at[6].set(jnp.asarray(beta, dtype=rp.dtype)))
+    if base_teff is not None:
+        base = jnp.broadcast_to(jnp.asarray(base_teff, dtype=mesh.parameters.dtype), (mesh.parameters.shape[0],))
+        mesh = mesh._replace(base_teff=base)
+    if mesh.base_teff is None:
+        raise ValueError("this mesh was built with override_teff=True and has no base_teff; "
+                         "pass base_teff to darken it.")
+    return _darken(mesh)
+
+
 def _facet_normals(triangles, centers, body_center):
     cross = jnp.cross(triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0])
     normals = cross / (jnp.linalg.norm(cross, axis=1, keepdims=True) + 1e-30)
@@ -399,6 +469,7 @@ class RocheModel(MeshModel):
                   syncpar: float = 1.0,
                   gravity_darkening: Optional[float] = 0.32,
                   teff_index: Optional[int] = None,
+                  override_teff: bool = False,
                   max_pulsation_mode: int = DEFAULT_MAX_PULSATION_MODE_PARAMETER,
                   max_fourier_order: int = DEFAULT_FOURIER_ORDER,
                   override_log_g: bool = False,
@@ -412,8 +483,10 @@ class RocheModel(MeshModel):
             mass: This star's mass [M_sun].
             companion_mass: The companion's mass [M_sun]; ``q = companion_mass / mass``.
             parameters: As in :meth:`IcosphereModel.construct`. The Teff column is
-                the star's *effective* temperature: gravity darkening redistributes
-                it so that ``sum(A T**4) = Teff**4 sum(A)`` (luminosity kept).
+                the *intrinsic* Teff, stored as :attr:`base_teff`: a scalar is the
+                star's effective temperature, and gravity darkening redistributes it
+                so that ``sum(A T**4) = Teff**4 sum(A)`` (luminosity kept). A
+                per-element Teff (e.g. spots) is darkened element by element.
             parameter_names: Parameter names; log g and Teff columns are found by name.
             period: Orbital period in **years** (as in :func:`~spice.models.binary.add_orbit`).
             separation: Orbital separation [R_sun]. Give exactly one of ``period`` / ``separation``.
@@ -422,6 +495,10 @@ class RocheModel(MeshModel):
                 ``T**4 ~ g**beta`` (PHOEBE ``gravb_bol``): 0.32 for convective,
                 1.0 for radiative envelopes; ``None`` or 0 to keep Teff uniform.
             teff_index: Index of the Teff column if no name in ``parameter_names`` matches.
+            override_teff: Use the Teff column exactly as passed and never change it
+                (no gravity darkening, no re-darkening along eccentric orbits), like
+                ``override_log_g``. Use it to fit a Teff map directly or to impose
+                your own temperature distribution.
             max_pulsation_mode, max_fourier_order: As in :meth:`IcosphereModel.construct`.
             override_log_g: Keep the log g values passed in ``parameters``.
             log_g_index: Index of the log g column if no name matches.
@@ -548,14 +625,14 @@ class RocheModel(MeshModel):
                 parameters = parameters.at[:, log_g_index].set(log_gs)
 
             beta = gravity_darkening
-            if beta is not None and not (_concrete(beta) == 0.0):
-                if teff_index is None:
+            if teff_index is None:
+                if beta is not None and not (_concrete(beta) == 0.0):
                     warnings.warn(f"gravity_darkening = {beta} but no Teff column was found in "
                                   f"{parameter_names}; pass teff_index. Teff is left uniform.")
-                else:
-                    parameters = parameters.at[:, teff_index].multiply(_darkening_scale(log_gs, areas, beta))
-
-            return model._replace(parameters=parameters)
+                return model._replace(parameters=parameters)
+            if override_teff:
+                return model._replace(parameters=parameters)
+            return _darken(model._replace(parameters=parameters, base_teff=parameters[:, teff_index]))
 
 
 # ---------------------------------------------------------------------------
@@ -701,14 +778,8 @@ def roche_eccentric_shape(mesh: MeshModel, eccentricity, n_nodes: int = _N_SHAPE
         lambda d: solve(dirs_v, valid_v, dirs_c, valid_c, mesh.faces, q, F, requiv, d), d_nodes)
     M = jnp.asarray(_chebyshev_fit_matrix(n_nodes), dtype=dtype)
 
-    # Teff before gravity darkening, so it can be redarkened at every separation.
-    beta, teff_index = mesh.roche_parameters[6], mesh.roche_parameters[7]
-    teff_mask = (jnp.arange(mesh.parameters.shape[1]) == teff_index) & (teff_index >= 0)
-    teff_column = jnp.sum(jnp.where(teff_mask[None, :], mesh.parameters, 0.0), axis=1)
-    base_teff = teff_column / _darkening_scale(mesh.log_gs, mesh.base_areas, beta)
-
     table = dict(ecc=e, coeffs_vertices=M @ r_v, coeffs_centers=M @ r_c, coeffs_potential=M @ pots,
-                 dirs_vertices=dirs_v, dirs_centers=dirs_c, base_teff=base_teff)
+                 dirs_vertices=dirs_v, dirs_centers=dirs_c)
     return mesh._replace(roche_shape=table)
 
 
@@ -720,7 +791,7 @@ def reshape_roche(mesh: MeshModel, separation) -> MeshModel:
     """
     tab = mesh.roche_shape
     rp = mesh.roche_parameters
-    a, omega_rot, beta, teff_index = rp[2], rp[3], rp[6], rp[7]
+    a, omega_rot = rp[2], rp[3]
     e = tab["ecc"]
     n_nodes = tab["coeffs_potential"].shape[0]
     d = separation / a
@@ -752,10 +823,8 @@ def reshape_roche(mesh: MeshModel, separation) -> MeshModel:
     if mesh.log_g_index is not None:
         logg_mask = (jnp.arange(n_par) == mesh.log_g_index) & ~jnp.asarray(mesh.override_log_g, dtype=bool)
         parameters = jnp.where(logg_mask[None, :], log_gs[:, None], parameters)
-    teff_mask = (jnp.arange(n_par) == teff_index) & (teff_index >= 0)
-    teff = tab["base_teff"] * _darkening_scale(log_gs, areas, beta)
-    parameters = jnp.where(teff_mask[None, :], teff[:, None], parameters)
-    return reshaped._replace(parameters=parameters)
+    # Teff follows the new gravity from the intrinsic base_teff (if any).
+    return _darken(reshaped._replace(parameters=parameters))
 
 
 def check_roche_orbit(body, companion, P: float, ecc: float) -> None:

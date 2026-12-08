@@ -10,6 +10,7 @@ import numpy as np
 
 from .mesh_generation import face_center
 from .mesh_model import MeshModel, _default_rotation_axis
+from .roche import edits_base_teff
 try:
     from spice.models.phoebe_model import PhoebeModel
 except Exception:
@@ -99,9 +100,14 @@ def _update_parameter(mesh: MeshModel, parameter_index: int, parameter_values: F
     return mesh._replace(parameters=mesh.parameters.at[:, parameter_index].set(parameter_values))
 
 
+@edits_base_teff
 def update_parameter(mesh: MeshModel, parameter: Union[str, int, ArrayLike], parameter_values: Float[Array, "n_mesh_elements n_parameters"], parameter_names: List[str] = None) -> MeshModel:
     """
     Update a specific parameter or set of parameters in the mesh model.
+
+    On a gravity-darkened :class:`~spice.models.roche.RocheModel` a Teff edit acts on the
+    intrinsic ``base_teff`` and the Teff column is darkened again (see "Effective
+    temperature" in the binaries docs); with ``override_teff=True`` it sets the column.
 
     This function allows updating one or multiple parameters of the mesh model. It can handle
     parameter specification by name (string), index (integer), or an array-like of indices.
@@ -158,9 +164,14 @@ def _update_parameters(mesh: MeshModel, parameter_indices: ArrayLike, parameter_
     return mesh._replace(parameters=updated_parameters)
 
 
+@edits_base_teff
 def update_parameters(mesh: MeshModel, parameters: Union[List[str], List[int]], parameter_values: Float[Array, "n_mesh_elements n_parameters"], parameter_names: List[str] = None) -> MeshModel:
     """
     Update multiple parameters in the mesh model simultaneously.
+
+    On a gravity-darkened :class:`~spice.models.roche.RocheModel` a Teff edit acts on the
+    intrinsic ``base_teff`` and the Teff column is darkened again (see "Effective
+    temperature" in the binaries docs); with ``override_teff=True`` it sets the column.
 
     This function allows updating multiple parameters of the mesh model at once. It can handle
     parameter specification by names (list of strings) or indices (list of integers).

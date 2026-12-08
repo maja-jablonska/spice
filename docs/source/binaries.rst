@@ -477,7 +477,8 @@ does. Compared with an icosphere the model
 - takes :math:`\mu` from the true facet normals,
 - takes log g from the potential gradient (tides and rotation),
 - applies von Zeipel gravity darkening :math:`T^4 \propto g^\beta` to its Teff
-  column, keeping :math:`\sum A T^4` (the luminosity) at the input Teff,
+  column, keeping :math:`\sum A T^4` (the luminosity) at the input Teff
+  (see "Effective temperature" below),
 - carries the rigid rotation :math:`F\,\Omega_\mathrm{orb}`, and
 - is turned at every epoch so its long axis points at the companion.
 
@@ -502,6 +503,60 @@ Give each star the same ``period`` (or ``separation``) and the other star's
 mass: :func:`~spice.models.binary.add_orbit` refuses a pair whose shapes were
 built for a different orbit or mass ratio. A Roche component can be paired
 with a spherical one.
+
+**Effective temperature.** A Roche star keeps two temperatures, as it does for
+log g. ``mesh.base_teff`` is the *intrinsic* Teff of each element, before
+gravity darkening: the Teff you pass to ``construct`` (one value or one per
+element). The Teff column of ``mesh.parameters``, which the spectrum models
+read, is derived from it:
+
+.. math::
+    T_i = T_{\mathrm{base},i} \left(\frac{g_i^\beta \sum_j A_j}{\sum_j A_j g_j^\beta}\right)^{1/4},
+
+so a uniform base Teff keeps the luminosity :math:`\sum A T^4` at that Teff.
+The column is recomputed whenever the shape changes: at construction and at
+every epoch of an eccentric orbit, where gravity follows the separation.
+
+Change the temperature through the base, never by writing the column:
+
+- :func:`~spice.models.mesh_transform.update_parameter` and
+  :func:`~spice.models.mesh_transform.update_parameters` set the intrinsic Teff
+  of a Roche star, and the column is darkened again. This is differentiable, so
+  the intrinsic Teff can be fitted.
+- the spot functions (:func:`~spice.models.spots.add_spot`,
+  :func:`~spice.models.spots.add_spots` and the spherical-harmonic versions)
+  modify the base too, so spots keep their contrast through gravity darkening
+  and stay on the star at every epoch of an eccentric orbit.
+- :func:`~spice.models.roche.run_darkening` recomputes the column, optionally with
+  a new :math:`\beta` or intrinsic Teff (both differentiable).
+
+Darkening and heating are the two steps that turn the intrinsic Teff into the
+Teff that is synthesised, and each has a function that returns new models:
+
+.. code-block:: python
+
+    from spice.models import run_darkening, run_heating
+
+    star = run_darkening(star, beta=1.0)         # new beta, before Binary.from_bodies
+    b1, b2 = evaluate_orbit(binary, t)            # darkened for this epoch
+    b1, b2 = run_heating(b1, b2, albedo1=1.0, albedo2=0.6)   # reflection effect
+
+:func:`~spice.models.irradiation.run_heating` always starts from the
+intrinsic, darkened Teff of a Roche star (it calls ``run_darkening`` first), so
+calling it again on heated meshes does not heat them twice. The orbit functions
+do the same with ``irradiation=``. Edit the body before evaluating the orbit,
+or edit the evaluated meshes for a single epoch; editing a heated mesh
+recomputes the column from the base and drops the heating, so heat last.
+
+To bypass all of this, build the star with ``override_teff=True``, as
+``override_log_g=True`` does for log g: the Teff column is used exactly as
+passed and nothing changes it, not gravity darkening, not the orbit, not
+``update_parameter`` beyond setting the values you give. Use it to fit a Teff
+map element by element, or to impose a temperature distribution from another
+mechanism. ``base_teff`` is then ``None``. Up to December 2026 the column was
+darkened once at construction, so ``update_parameter`` on a Teff column
+overwrote the darkening, and on eccentric orbits any Teff change made after
+``add_orbit`` was silently replaced at every epoch.
 
 A star larger than its Roche lobe is refused (contact envelopes are not
 supported). :func:`~spice.models.roche.critical_requiv` gives the lobe's
