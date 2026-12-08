@@ -175,6 +175,109 @@ total_visible_area = jax.jit(jax.vmap(visible_area, in_axes=(None, 0)))
 # v_total_visible_area: (vertices1s: (n_faces1, n1, 2), vertices2s: (n_faces1, k, n2, 2)) -> (n_faces1, k)
 v_total_visible_area = jax.jit(jax.vmap(total_visible_area, in_axes=(0, 0)))
 
+# Query points searched per step of the compacted neighbour search.
+QUERY_CHUNK = 256
+
+
+def _candidate_neighbours(points, queries, query_mask, k, chunk=QUERY_CHUNK):
+    """``k`` nearest ``points`` of the queries selected by ``query_mask``.
+
+    The tree is built once and only the selected queries are searched: they are
+    compacted to the front and searched ``chunk`` at a time, skipping chunks past
+    the number selected. In an eclipse only the faces under the other body's sky
+    disc can overlap anything, usually a small fraction of the mesh, and the
+    nearest-neighbour search was the dominant cost.
+
+    Returns:
+        (n_queries, k) indices into ``points``; rows of unselected queries hold
+        ``len(points)``, an out-of-range index the callers treat as invalid.
+    """
+    n_points = points.shape[0]
+    n_queries = queries.shape[0]
+    n_chunks = -(-n_queries // chunk)
+    tree = jk.build_tree(points)
+    n_live = jnp.sum(query_mask)
+    query_index = jnp.nonzero(query_mask, size=n_chunks * chunk, fill_value=0)[0]
+
+    def search(start):
+        idx = jax.lax.dynamic_slice(query_index, (start,), (chunk,))
+        neighbours, _ = jk.query_neighbors(tree, queries[idx], k=k)
+        return neighbours.astype(jnp.int32)
+
+    def step(_, start):
+        out = jax.lax.cond(start < n_live, search,
+                           lambda s: jnp.full((chunk, k), n_points, jnp.int32), start)
+        return None, out
+
+    _, chunks = jax.lax.scan(step, None, jnp.arange(n_chunks) * chunk)
+    live = jnp.arange(n_chunks * chunk) < n_live
+    rows = jnp.where(live, query_index, n_queries)  # padding goes to a dropped row
+    found = jnp.full((n_queries + 1, k), n_points, jnp.int32)
+    return found.at[rows].set(chunks.reshape(-1, k))[:n_queries]
+
+
+def _near_disc(centers, radii, disc_center, disc_radius):
+    """Faces whose bounding circle reaches the disc (sky coordinates)."""
+    return jnp.linalg.norm(centers - disc_center, axis=-1) <= disc_radius + radii
+
+
+def _sky_disc(m: MeshModel):
+    """Projected centre and radius of a disc containing the whole projected mesh."""
+    # (an unpositioned mesh stores its centre as the scalar 0)
+    center = cast_to_normal_plane(jnp.broadcast_to(m.center, (3,)), m.los_vector)
+    radius = jnp.max(jnp.linalg.norm(m.cast_vertices - center, axis=-1))
+    return center, radius
+
+
+# Pairs clipped per step of the compacted pair loop.
+PAIR_CHUNK = 2048
+
+
+def _pair_overlaps(row_vertices, col_vertices, neighbours, pair_mask, chunk=PAIR_CHUNK):
+    """Overlap areas of the (row, neighbour) pairs selected by ``pair_mask``.
+
+    Only the selected pairs are clipped: they are compacted to the front of a
+    list and clipped ``chunk`` at a time, and chunks past the number of selected
+    pairs are skipped by ``lax.cond``. A neighbour list is mostly pairs that
+    cannot overlap (back-facing faces, faces outside the eclipsed region), so
+    this clips a small fraction of the ``n_rows * k`` pairs the dense version
+    did. The loop is a ``lax.scan``, so it stays reverse-mode differentiable.
+
+    Args:
+        row_vertices: (n_rows, 3, 3) polygon clipped for each row.
+        col_vertices: (n_cols, 3, 3) clipping polygons, indexed by ``neighbours``.
+        neighbours: (n_rows, k) column index of every candidate pair.
+        pair_mask: (n_rows, k) pairs that can overlap.
+
+    Returns:
+        (n_rows, k) overlap areas, zero for unselected pairs.
+    """
+    n_rows, k = neighbours.shape
+    n_pairs = n_rows * k
+    n_chunks = -(-n_pairs // chunk)
+    flat_mask = pair_mask.ravel()
+    n_live = jnp.sum(flat_mask)
+    # Indices of the live pairs first, padded with 0 (masked out below).
+    pair_index = jnp.nonzero(flat_mask, size=n_chunks * chunk, fill_value=0)[0]
+    flat_neighbours = neighbours.ravel()
+
+    def clip_chunk(start):
+        idx = jax.lax.dynamic_slice(pair_index, (start,), (chunk,))
+        live = start + jnp.arange(chunk) < n_live
+        rows = row_vertices[idx // k]
+        cols = col_vertices[flat_neighbours[idx]]
+        return jnp.where(live, jax.vmap(visible_area)(rows, cols), 0.0)
+
+    def step(_, start):
+        out = jax.lax.cond(start < n_live, clip_chunk,
+                           lambda s: jnp.zeros(chunk, dtype=row_vertices.dtype), start)
+        return None, out
+
+    _, chunks = jax.lax.scan(step, None, jnp.arange(n_chunks) * chunk)
+    overlaps = jnp.zeros(n_pairs, dtype=chunks.dtype).at[pair_index].add(chunks.ravel())
+    return overlaps.reshape(n_rows, k)
+
+
 @partial(jax.jit, static_argnums=(2,))
 def _resolve_occlusion(m_occluded: MeshModel, m_occluder: MeshModel, n_neighbors: int):
     # Use all mesh elements for m_occluded and all neighbours for them from m_occluder
@@ -203,8 +306,13 @@ def _resolve_occlusion(m_occluded: MeshModel, m_occluder: MeshModel, n_neighbors
     m_occluder_query_centers = jnp.where(
         occluder_front[:, None], m_occluder_centers, far_away
     )
-    neighbours, _ = jk.build_and_query(
-        m_occluder_query_centers, m_occluded_centers,
+    # Only visible target faces under the occluder's sky disc can be hidden.
+    occluder_disc_center, occluder_disc_radius = _sky_disc(m_occluder)
+    query_mask = occluded_visible_mask & _near_disc(
+        m_occluded_centers, m_occluded.cast_vertex_bounding_circle_radii,
+        occluder_disc_center, occluder_disc_radius)
+    neighbours = _candidate_neighbours(
+        m_occluder_query_centers, m_occluded_centers, query_mask,
         k=min(n_neighbors, m_occluder_faces.shape[0]),
     )
     valid_indices = (neighbours >= 0) & (neighbours < m_occluder_faces.shape[0])
@@ -219,12 +327,14 @@ def _resolve_occlusion(m_occluded: MeshModel, m_occluder: MeshModel, n_neighbors
     neighbour_mask = (valid_indices & occluder_front[neighbours]
                       & (distances <= target_radii + occluder_radii))
 
+    # Back-facing targets cannot be hidden; leave them out of the clipping.
+    neighbour_mask = neighbour_mask & occluded_visible_mask[:, None]
     occluded_vertices = m_occluded.cast_vertices[m_occluded_faces]
-    occluder_vertices = m_occluder.cast_vertices[m_occluder_faces[neighbours]]
-    occlusions = v_total_visible_area(occluded_vertices, occluder_vertices)
-    # Keep validity separate from the integer indices. NaN-to-integer casts
+    occluder_vertices = m_occluder.cast_vertices[m_occluder_faces]
+    # Validity stays separate from the integer indices: NaN-to-integer casts
     # can select a real triangle, introducing face-order-dependent overlaps.
-    occlusions = jnp.where(neighbour_mask, occlusions, 0.0)
+    occlusions = _pair_overlaps(occluded_vertices, occluder_vertices,
+                                neighbours, neighbour_mask)
 
     # Sum occlusions from all neighbours for each occluded face
     total_occlusion = jnp.sum(occlusions, axis=1)  # (n_faces1,)
@@ -261,8 +371,13 @@ def _resolve_occlusion_from_occluder(m_occluded: MeshModel, m_occluder: MeshMode
     m_occluded_query_centers = jnp.where(
         occluded_visible_mask[:, None], m_occluded_centers, far_away
     )
-    neighbours, _ = jk.build_and_query(
-        m_occluded_query_centers, m_occluder_centers,
+    # Only front occluder faces over the occluded body's sky disc can hide anything.
+    occluded_disc_center, occluded_disc_radius = _sky_disc(m_occluded)
+    query_mask = occluder_front & _near_disc(
+        m_occluder_centers, m_occluder.cast_vertex_bounding_circle_radii,
+        occluded_disc_center, occluded_disc_radius)
+    neighbours = _candidate_neighbours(
+        m_occluded_query_centers, m_occluder_centers, query_mask,
         k=min(n_neighbors, n_occluded),
     )  # (n_occluder, k) indices of occluded faces
     valid_indices = (neighbours >= 0) & (neighbours < n_occluded)
@@ -276,10 +391,10 @@ def _resolve_occlusion_from_occluder(m_occluded: MeshModel, m_occluder: MeshMode
                  & occluded_visible_mask[neighbours]
                  & (distances <= target_radii + occluder_radii))
 
-    occluder_vertices = m_occluder.cast_vertices[m_occluder_faces]              # (n_occluder, 3, 3)
-    occluded_vertices = m_occluded.cast_vertices[m_occluded_faces[neighbours]]  # (n_occluder, k, 3, 3)
-    overlaps = v_total_visible_area(occluder_vertices, occluded_vertices)       # (n_occluder, k)
-    overlaps = jnp.where(pair_mask, overlaps, 0.0)
+    occluder_vertices = m_occluder.cast_vertices[m_occluder_faces]   # (n_occluder, 3, 3)
+    occluded_vertices = m_occluded.cast_vertices[m_occluded_faces]   # (n_occluded, 3, 3)
+    overlaps = _pair_overlaps(occluder_vertices, occluded_vertices,
+                              neighbours, pair_mask)                 # (n_occluder, k)
 
     total_occlusion = jnp.zeros(n_occluded, dtype=overlaps.dtype).at[neighbours.ravel()].add(
         overlaps.ravel())
@@ -312,11 +427,8 @@ def resolve_occlusion(m_occluded: MeshModel, m_occluder: MeshModel, n_neighbors:
     resolve = _resolve_occlusion_from_occluder if from_occluder else _resolve_occlusion
     # Skip the clipping unless the occluder is in front *and* the two projected
     # bodies can overlap on the sky (bounding discs about the projected centres).
-    # (an unpositioned mesh stores its centre as the scalar 0)
-    occluder_sky = cast_to_normal_plane(jnp.broadcast_to(m_occluder.center, (3,)), m_occluder.los_vector)
-    occluded_sky = cast_to_normal_plane(jnp.broadcast_to(m_occluded.center, (3,)), m_occluded.los_vector)
-    extent_occluder = jnp.max(jnp.linalg.norm(m_occluder.cast_vertices - occluder_sky, axis=-1))
-    extent_occluded = jnp.max(jnp.linalg.norm(m_occluded.cast_vertices - occluded_sky, axis=-1))
+    occluder_sky, extent_occluder = _sky_disc(m_occluder)
+    occluded_sky, extent_occluded = _sky_disc(m_occluded)
     discs_touch = jnp.linalg.norm(occluder_sky - occluded_sky) <= extent_occluder + extent_occluded
     o = jax.lax.cond(jnp.all(m_occluder_center_z>m_occluded_center_z) & discs_touch,
                      lambda: resolve(m_occluded, m_occluder, n_neighbors),

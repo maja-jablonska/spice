@@ -117,8 +117,14 @@ without losing any of them from the calculation.
 Candidate face pairs come from a nearest-neighbour search, whose size ``k``
 and direction :meth:`~spice.models.binary.Binary.from_bodies` picks once, from the
 meshes as passed, so the meshes must already carry the line of sight they will
-be viewed along. ``k`` is estimated from the projected face
-sizes and face densities (clipped to 24-256). By default each occluded face
+be viewed along. ``k`` is measured on the sky: the largest number of front-facing
+occluder faces whose bounding circles can reach an occluded face, counted at
+several probe offsets across the disc, plus a 15% margin (clipped to 24-256).
+The number needed grows with resolution, because faces near the limb are
+foreshortened into dense slivers. Before December 2026 it was estimated from
+the mean face density, which under-counted at high resolution: a central
+eclipse at 5120 and 20480 faces came out 0.06-0.2% too shallow.
+By default each occluded face
 searches its ``k`` nearest occluder faces. When that would need more than 256
 neighbours and searching from the other side is cheaper, as for a small, finely
 meshed body in front of coarse faces (a planetary transit), the search runs from
@@ -128,6 +134,10 @@ Both directions sum the same overlapping pairs. Before the November 2026 fix
 the occluded-side search was simply capped in that case, which dropped most
 of the occluder faces, and transits came out about 49-62% too shallow. Redo
 transit light curves computed with earlier versions.
+
+Only the faces that can be involved are searched: the front-facing faces under
+the other body's sky disc. Only the pairs whose bounding circles overlap are
+clipped. An eclipse step at 20480 faces takes a few seconds instead of minutes.
 
 Passing ``n_neighbours1``/``n_neighbours2`` to ``from_bodies`` overrides the
 estimate and always uses the occluded-side search. If even the cheaper
