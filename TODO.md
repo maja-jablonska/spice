@@ -18,10 +18,10 @@ Collected 2026-12-08 after the Roche, occlusion and mesh-convergence work
 
 ## Irradiation / reflection
 
-- [ ] **Native `RocheModel` + irradiation vs PHOEBE end to end.** Irradiation was
-      validated on PHOEBE's Roche meshes, `RocheModel` without irradiation. Run
-      `tutorial/paper_results/phoebe_spice_comparison/irradiation_comparison.py`
-      with `RocheModel` components (circular and eccentric).
+- [x] **Native `RocheModel` + irradiation vs PHOEBE end to end.** Done 2026-12-08:
+      `irradiation_comparison.py --part lc --systems roche-*` (circular, gravity-darkened,
+      e = 0.25). Reflection signal 9-34 mmag agrees to 0.004-0.023 mmag rms at 5120
+      faces, 0.015-0.085 at 1280 (outputs in `irradiation_out/roche_lc`).
 - [ ] **Cost scales as N1 x N2 per epoch.** Restrict to mutually visible faces, as the
       occlusion search now does (`_candidate_neighbours` / `_pair_overlaps` in
       `mesh_view.py`).

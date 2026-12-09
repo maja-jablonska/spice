@@ -603,6 +603,13 @@ critical radius to 0.1%. The Johnson V light curve, with 38 mmag of
 ellipsoidal variation and 338 mmag eclipses, agrees to 0.06 mmag rms (0.12
 mmag at most); spherical SPICE components miss it by 17 mmag rms.
 
+With irradiation on top (``irradiation_comparison.py --part lc --systems
+roche-hot-cool roche-twins roche-gd-hot-cool roche-ecc-hot-cool``: tides,
+von Zeipel darkening with ``gravb_bol`` 1.0/0.32, an e = 0.25 orbit, heated by
+:func:`~spice.models.irradiation.run_heating` every epoch), the reflection
+signal of 9-34 mmag agrees with PHOEBE's ``wilson`` and ``horvat`` to
+0.004-0.023 mmag rms at 5120 faces, about 4x better than at 1280.
+
 PHOEBE binaries
 ---------------
 

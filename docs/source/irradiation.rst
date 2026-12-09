@@ -257,7 +257,8 @@ Validation against PHOEBE
 ``tutorial/paper_results/phoebe_spice_comparison/irradiation_comparison.py``
 compares SPICE with PHOEBE 2.4 (``irrad_method='wilson'`` and ``'horvat'``)
 on three detached systems (A + K, sdB + dM, twins), their eccentric versions
-(e = 0.3, 0.5) and tidally distorted (Roche) versions:
+(e = 0.3, 0.5) and tidally distorted (Roche) versions, with and without
+gravity darkening:
 
 * **Same triangles.** Run on PHOEBE's own meshes, SPICE's absorbed power agrees
   with PHOEBE's to 0.01-0.07%, and the per-element heating to 0.5% rms, at
@@ -268,6 +269,11 @@ on three detached systems (A + K, sdB + dM, twins), their eccentric versions
 * **Blackbody light curves**, each code with its own meshes: the reflection
   signal agrees to 0.001-0.015 mmag rms at 20,480 elements (on signals of
   4-118 mmag), converging about as 1/N.
+* **Native Roche light curves.** SPICE's own
+  :class:`~spice.models.roche.RocheModel` pair (tides, gravity darkening,
+  circular and e = 0.25 orbits), heated with
+  :func:`~spice.models.irradiation.run_heating`: the reflection signal of
+  9-34 mmag agrees to 0.004-0.023 mmag rms at 5120 faces (0.015-0.085 at 1280).
 * **Model atmospheres.** The MARCS emulator against PHOEBE's ck2004 and
   phoenix: the mean reflection brightening is within 1-4% of ck2004 (phoenix
   itself is 6-8% from ck2004). A smooth phase-dependent residual of
