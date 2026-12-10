@@ -27,7 +27,10 @@ Collected 2026-12-08 after the Roche, occlusion and mesh-convergence work
 - [ ] Eager `run_heating` / `mutual_irradiation` calls pay ~0.2 s of op-by-op dispatch
       per call (dominant at 1280 faces); the orbit functions run compiled. A cached
       jitted core would remove it.
-- [ ] **Add irradiation to the convergence study** (`tutorial/paper_results/mesh_convergence`).
+- [x] **Add irradiation to the convergence study.** Done 2026-12-10 (`convergence.py
+      --cases irradiation`): reflection-signal error 8.0e-5 / 1.8e-5 / 3.6e-6 at
+      320 / 1280 / 5120 faces (A + K Roche pair, 26 ppt hump); horizontal
+      redistribution 5.8e-4 / 5.7e-5 / 6.9e-6 (32 bands too many at 320 faces).
 - [ ] Self-irradiation (needed for contact binaries / concave surfaces).
 - [x] **Bug: horizontal redistribution is rounding-dependent at band edges.** Fixed
       2026-12-09 (faces on an edge go to the upper band). Symmetric
@@ -61,7 +64,7 @@ Collected 2026-12-08 after the Roche, occlusion and mesh-convergence work
 
 ## Housekeeping
 
-- [ ] Push `roche-shapes` and `mesh-convergence-study`, open PR(s).
+- [x] Pushed `mesh-convergence-study` (contains `roche-shapes`), PR #166 opened 2026-12-10.
 - [x] CHANGELOG entries (Unreleased): `RocheModel` + eccentric re-shaping, intrinsic Teff,
       occlusion and irradiation speed-ups, the measured neighbour count, the band-edge
       fix, `correct_area_excess`.
