@@ -77,13 +77,14 @@ The grids and model outputs behind the paper are in the Hugging Face dataset [mj
 
 - **Full orbital dynamics** with Keplerian orbits
 - **Mutual eclipses** and occultations resolved on the projected meshes
+- **Native Roche geometry** — tidally and rotationally distorted components (`RocheModel`) with gravity darkening, synchronous rotation and ellipsoidal variation, re-shaped along eccentric orbits, differentiable in their radii and mass ratio
 - **PHOEBE integration** — import Roche-lobe geometry and tidally distorted binary meshes computed by PHOEBE
 
 ### ☀️ **Irradiation and the Reflection Effect**
 
 - **Mutual heating of binary components** — a two-body radiosity solver (light bounces back and forth), equivalent to PHOEBE's Wilson and Horvat schemes and validated against PHOEBE to < 0.02 mmag in light curves and 0.001 km/s in radial velocities
 - **Limb-darkened emitters**, heat **redistribution** (local, horizontal, global), **scattered light** in the source's colours, and **shadowing** by third bodies
-- **Works on SPICE meshes and PHOEBE (Roche) meshes**, and in spectra: heated hemispheres change line depths and radial velocities, not just the light curve
+- **Works on SPICE meshes (spherical or Roche) and PHOEBE meshes**, and in spectra: heated hemispheres change line depths and radial velocities, not just the light curve
 - **Fully differentiable** — fit albedos, inclinations and radii of reflection binaries with gradients
 
 ### 📊 **Spectral Synthesis**

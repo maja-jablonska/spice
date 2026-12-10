@@ -12,6 +12,7 @@ from spice.models.model import Model
 from spice.models.mesh_transform import transform, evaluate_body_orbit
 from spice.models.orbit_utils import get_orbit_jax, warn_if_epoch_precision_lost
 from spice.models.mesh_view import resolve_occlusion
+from spice.models.roche import is_roche, orient_roche, check_roche_orbit, roche_eccentric_shape, reshape_roche
 
 import jaxkd as jk
 
@@ -65,6 +66,96 @@ def _raw_n_neighbours(occluded: Model, occluder: Model, safety: float = 2.0) -> 
     return k if np.isfinite(k) else float(DEFAULT_N_NEIGHBOURS)
 
 
+# Margin on the measured neighbour count: the probe geometries below cannot
+# cover every orientation a body takes along the orbit.
+MEASURED_K_SAFETY = 1.15
+# Sky offsets of the occluder centre, as fractions of the distance at first
+# contact, and position angles at which the neighbour count is measured.
+_PROBE_OFFSETS = (0.0, 0.35, 0.7, 0.9, 0.98)
+_PROBE_ANGLES = (0.0, np.pi / 4)
+# Grid cells per search radius in the counting grid (finer: tighter bound).
+_GRID_CELLS_PER_RADIUS = 8
+
+
+def _sky_geometry(m: Model):
+    """Projected face centres relative to the projected body centre, their radii, the
+    front-facing mask and the outline extent, as NumPy arrays."""
+    from spice.models.utils import cast_to_normal_plane
+    centre = cast_to_normal_plane(jnp.broadcast_to(m.center, (3,)), m.los_vector)
+    xy = np.asarray(m.cast_centers - centre)
+    extent = float(jnp.max(jnp.linalg.norm(m.cast_vertices - centre, axis=-1)))
+    return xy, np.asarray(m.cast_vertex_bounding_circle_radii), np.asarray(m.mus > 0), extent
+
+
+def _max_neighbours_within(target_xy, reach, points_xy):
+    """Upper bound on ``max_i #{points within reach_i of target_i}`` by grid counting.
+
+    Points are binned on a square grid of cell ``max(reach) / 8``; for every
+    target the cells whose nearest point lies within its reach are summed. Only
+    partial rim cells can overcount (by ~(1 + sqrt(2)/8)**2 = 1.4 at most).
+    O(n) per call, unlike a KD query with large ``k``.
+    """
+    if len(points_xy) == 0 or len(target_xy) == 0:
+        return 0
+    cell = float(np.max(reach)) / _GRID_CELLS_PER_RADIUS
+    origin = np.minimum(points_xy.min(0), target_xy.min(0)) - 2 * cell * _GRID_CELLS_PER_RADIUS
+    ij = np.floor((points_xy - origin) / cell).astype(np.int64)
+    m = _GRID_CELLS_PER_RADIUS + 1
+    shape = tuple(int(v) for v in np.maximum(ij.max(0), np.floor((target_xy - origin) / cell).max(0)) + m + 2)
+    counts = np.zeros(shape, dtype=np.int64)
+    np.add.at(counts, (ij[:, 0], ij[:, 1]), 1)
+    t_ij = np.floor((target_xy - origin) / cell).astype(np.int64)
+    frac = (target_xy - origin) / cell - t_ij                      # position inside own cell
+    total = np.zeros(len(target_xy), dtype=np.int64)
+    for dx in range(-m, m + 1):
+        gx = np.clip(np.where(dx > 0, dx - frac[:, 0], np.where(dx < 0, frac[:, 0] + (-dx - 1), 0.0)), 0, None)
+        for dy in range(-m, m + 1):
+            gy = np.clip(np.where(dy > 0, dy - frac[:, 1], np.where(dy < 0, frac[:, 1] + (-dy - 1), 0.0)), 0, None)
+            near = np.hypot(gx, gy) * cell <= reach
+            cx, cy = t_ij[:, 0] + dx, t_ij[:, 1] + dy
+            inside = (cx >= 0) & (cy >= 0) & (cx < shape[0]) & (cy < shape[1])
+            total += np.where(near & inside, counts[np.clip(cx, 0, shape[0] - 1), np.clip(cy, 0, shape[1] - 1)], 0)
+    return int(total.max())
+
+
+def _measured_n_neighbours(occluded: Model, occluder: Model) -> int:
+    """Neighbours per ``occluded`` face that the occlusion search needs, measured on the meshes.
+
+    ``_resolve_occlusion`` keeps the ``k`` occluder faces with the nearest
+    projected centres and clips those whose bounding discs overlap, so a face
+    needs at least as many neighbours as there are occluder centres within
+    ``r_face + max(r_occluder)``. That count is measured (an upper bound, by
+    grid counting) with the occluder's projected mesh laid over the occluded
+    one at several sky offsets, centred to grazing, and returned times
+    :data:`MEASURED_K_SAFETY`.
+
+    A mean-density estimate cannot do this: near the limb the projected faces
+    are slivers, packed ever more densely as the mesh is refined, so the needed
+    ``k`` grows with resolution (27 -> 38 for two equal 1280 -> 5120-face
+    spheres) while a density estimate stays flat (11); it also left out the
+    occluder faces' own size. Both made eclipses too shallow (0.22% of the
+    hidden area at 20480 faces for a 0.7 R sphere crossing a 1 R one).
+    """
+    t_xy, t_r, t_ok, t_ext = _sky_geometry(occluded)
+    o_xy, o_r, o_ok, o_ext = _sky_geometry(occluder)
+    t_xy, t_r = t_xy[t_ok], t_r[t_ok]
+    o_xy, o_r = o_xy[o_ok], o_r[o_ok]
+    if len(o_xy) == 0 or len(t_xy) == 0:
+        return MIN_N_NEIGHBOURS
+    reach = t_r + o_r.max()
+    contact = t_ext + o_ext
+    worst = 0
+    for f in _PROBE_OFFSETS:
+        for angle in (_PROBE_ANGLES if f > 0 else (0.0,)):
+            shift = np.array([np.cos(angle), np.sin(angle)]) * f * contact
+            pts = o_xy + shift
+            # only targets that the occluder can reach matter
+            near = np.linalg.norm(t_xy - shift, axis=1) <= o_ext + reach
+            if np.any(near):
+                worst = max(worst, _max_neighbours_within(t_xy[near], reach[near], pts))
+    return int(np.ceil(MEASURED_K_SAFETY * worst))
+
+
 def _choose_occlusion_search(occluded: Model, occluder: Model) -> Tuple[int, bool]:
     """Pick the search direction with less clipping work.
 
@@ -73,18 +164,31 @@ def _choose_occlusion_search(occluded: Model, occluder: Model) -> Tuple[int, boo
     Both find the same overlapping pairs, so the cheaper one is used; it is also
     the one whose ``k`` stays under :data:`MAX_N_NEIGHBOURS`.
     """
-    k_target = _raw_n_neighbours(occluded, occluder)
-    k_occluder = _raw_n_neighbours(occluder, occluded)
     n_occluded = occluded.faces.shape[0]
     n_occluder = occluder.faces.shape[0]
-    from_occluder = (k_target > MAX_N_NEIGHBOURS
-                     and n_occluder * k_occluder < n_occluded * k_target)
+    try:
+        k_target = _measured_n_neighbours(occluded, occluder)
+        k_occluder = _measured_n_neighbours(occluder, occluded)
+    except (jax.errors.ConcretizationTypeError, jax.errors.TracerArrayConversionError):
+        # traced bodies: fall back to the density estimate
+        k_target = k_occluder = None
+        measured = False
+    else:
+        measured = True
+    if not measured:
+        k_target = _raw_n_neighbours(occluded, occluder)
+        k_occluder = _raw_n_neighbours(occluder, occluded)
+    too_many = lambda kk: kk is None or kk > MAX_N_NEIGHBOURS
+    cost = lambda n, kk: np.inf if too_many(kk) else n * max(kk, MIN_N_NEIGHBOURS)
+    # Search from the occluded faces unless that needs more than the cap.
+    from_occluder = too_many(k_target) and cost(n_occluder, k_occluder) < np.inf
     k = k_occluder if from_occluder else k_target
-    if k > MAX_N_NEIGHBOURS:
+    if k is None or k > MAX_N_NEIGHBOURS:
         warnings.warn(
-            f"Occlusion needs ~{k:.0f} neighbours per face but is capped at "
-            f"{MAX_N_NEIGHBOURS}; eclipses may be too shallow. Use more similar "
-            "mesh resolutions for the two bodies.", RuntimeWarning, stacklevel=3)
+            f"Occlusion needs more than {MAX_N_NEIGHBOURS} neighbours per face in both search "
+            "directions; eclipses may be too shallow. Use more similar mesh resolutions for "
+            "the two bodies.", RuntimeWarning, stacklevel=3)
+        k = MAX_N_NEIGHBOURS
     return int(np.clip(np.ceil(k), MIN_N_NEIGHBOURS, MAX_N_NEIGHBOURS)), bool(from_occluder)
 
 
@@ -361,7 +465,31 @@ def add_orbit(binary: Binary,
         raise ValueError("PhoebeBinary objects are read-only - the orbit information is already added.")
     else:
         warn_if_epoch_precision_lost(P, T, reference_time)
+        check_roche_orbit(binary.body1, binary.body2, P, ecc)
+        check_roche_orbit(binary.body2, binary.body1, P, ecc)
+        binary = binary._replace(body1=_roche_for_eccentricity(binary.body1, ecc),
+                                 body2=_roche_for_eccentricity(binary.body2, ecc))
         return _add_orbit(binary, P, ecc, T, i, omega, Omega, mean_anomaly, reference_time, vgamma, orbit_resolution_points)
+
+
+def _roche_for_eccentricity(body, ecc):
+    """Attach (or drop) the eccentric-orbit shape table of a Roche body."""
+    if not is_roche(body):
+        return body
+    e = _concrete_float(ecc)
+    if e == 0.0:
+        return body._replace(roche_shape=None)
+    table = body.roche_shape
+    if table is not None and e is not None and _concrete_float(table["ecc"]) == e:
+        return body          # already built for this orbit (e.g. with more nodes)
+    return roche_eccentric_shape(body, ecc)
+
+
+def _concrete_float(x):
+    try:
+        return float(x)
+    except Exception:
+        return None
 
 
 @jax.jit
@@ -398,7 +526,22 @@ def _interpolate_orbit(binary: Binary, time: ArrayLike) -> Tuple[Model, Model]:
         transform(binary.body2, binary.body2.center + body2_center),
         body2_velocity
     )
-    
+
+    # Tidally distorted bodies keep their long axis on the line of centres.
+    # On an eccentric orbit they are first re-shaped for the current separation
+    # (the shape table is not carried into the per-epoch meshes).
+    separation = body2_center - body1_center
+    angular_momentum = jnp.cross(separation, body2_velocity - body1_velocity)
+    distance = jnp.linalg.norm(separation)
+    if is_roche(body1):
+        if body1.roche_shape is not None:
+            body1 = reshape_roche(body1, distance)._replace(roche_shape=None)
+        body1 = orient_roche(body1, separation, angular_momentum)
+    if is_roche(body2):
+        if body2.roche_shape is not None:
+            body2 = reshape_roche(body2, distance)._replace(roche_shape=None)
+        body2 = orient_roche(body2, -separation, angular_momentum)
+
     return body1, body2
 
 
@@ -428,14 +571,19 @@ def v_evaluate_orbit_stacked(binary: Binary, times: ArrayLike, n_neighbors1: int
                              from_occluder1: bool = False, from_occluder2: bool = False) -> Tuple[Model, Model]:
     """Evaluate the orbit at multiple times, returning stacked-pytree models.
 
-    Each leaf of the returned models has a leading dimension of ``len(times)``.
-    This is the natural output of the underlying ``jax.vmap`` and is suitable
-    for further vmapping (e.g. batching ``simulate_observed_flux`` over time).
+    Each leaf of the returned models has a leading dimension of ``len(times)``,
+    suitable for further vmapping (e.g. batching ``simulate_observed_flux`` over time).
+
+    The epochs run one after another (``lax.map``), not batched (``vmap``):
+    under ``vmap`` the occlusion ``cond`` in :func:`resolve_occlusion` becomes a
+    select, so the full polygon clipping would run at every epoch for both
+    bodies, even out of eclipse. Sequentially only the epochs whose sky discs
+    overlap pay for it, for the body behind.
     """
-    return jax.vmap(
+    return jax.lax.map(
         lambda t: _evaluate_orbit(binary, t, n_neighbors1=n_neighbors1, n_neighbors2=n_neighbors2,
-                                  from_occluder1=from_occluder1, from_occluder2=from_occluder2)
-    )(times)
+                                  from_occluder1=from_occluder1, from_occluder2=from_occluder2),
+        jnp.asarray(times))
 
 
 def v_evaluate_orbit(binary: Binary, times: ArrayLike, n_neighbors1: int, n_neighbors2: int,
@@ -459,11 +607,11 @@ def v_evaluate_orbit(binary: Binary, times: ArrayLike, n_neighbors1: int, n_neig
 
     # Transpose the tree structure to get a list of models
     return jax.tree_util.tree_transpose(
-        outer_treedef=jax.tree_util.tree_structure(binary.body1),
+        outer_treedef=jax.tree_util.tree_structure(result_body1),
         inner_treedef=jax.tree_util.tree_structure([0 for _ in range(len(times))]),
         pytree_to_transpose=body1_list
     ), jax.tree_util.tree_transpose(
-        outer_treedef=jax.tree_util.tree_structure(binary.body2),
+        outer_treedef=jax.tree_util.tree_structure(result_body2),
         inner_treedef=jax.tree_util.tree_structure([0 for _ in range(len(times))]),
         pytree_to_transpose=body2_list
     )
@@ -562,7 +710,8 @@ def evaluate_orbit_at_times(binary: Binary, times: ArrayLike, irradiation=None) 
                                                n_neighbors2=int(binary.n_neighbours2),
                                                from_occluder1=bool(binary.occlusion_from_occluder1),
                                                from_occluder2=bool(binary.occlusion_from_occluder2))
-            heated = apply_irradiation_stacked(stacked[0], stacked[1], irradiation)
+            heated = apply_irradiation_stacked(stacked[0], stacked[1], irradiation,
+                                               epoch_invariant=_heating_is_epoch_invariant(binary))
             n_t = len(times)
             result = tuple([jax.tree_util.tree_map(lambda x, k=k: x[k], body) for k in range(n_t)]
                            for body in heated)
@@ -611,5 +760,24 @@ def evaluate_orbit_at_times_stacked(binary: Binary, times: ArrayLike, irradiatio
         )
     if irradiation is not None:
         from spice.models.irradiation import apply_irradiation_stacked
-        stacked = apply_irradiation_stacked(stacked[0], stacked[1], irradiation)
+        stacked = apply_irradiation_stacked(stacked[0], stacked[1], irradiation,
+                                            epoch_invariant=_heating_is_epoch_invariant(binary))
     return stacked
+
+
+def _heating_is_epoch_invariant(binary) -> bool:
+    """True when mutual heating is the same at every epoch, so it is computed once.
+
+    Two :class:`~spice.models.roche.RocheModel` stars on a circular orbit are a
+    rigid configuration that only turns with the orbit (shape, gravity darkening
+    and any spots are fixed in the corotating frame), and heating does not depend
+    on the observer. Spheres (which do not turn with the orbit) and eccentric
+    orbits (whose shapes and separation change) are heated epoch by epoch.
+    """
+    from spice.models.roche import is_roche
+    if not (is_roche(binary.body1) and is_roche(binary.body2)):
+        return False
+    try:
+        return float(binary.ecc) == 0.0
+    except Exception:  # traced
+        return False

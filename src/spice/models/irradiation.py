@@ -52,6 +52,9 @@ except Exception:
 
 
 _EPS = 1e-30
+# Band coordinates within this many float epsilons (times n_bands) of an
+# integer count as lying on the band edge.
+_BAND_EDGE_EPS = 1000.0
 
 
 NORMALS = ("auto", "radial", "geometric")
@@ -85,12 +88,14 @@ def mesh_normals(mesh, normals: str = "auto") -> Float[Array, "n_mesh_elements 3
             :attr:`MeshModel.mus` uses; exact for spheres), ``"geometric"``
             (the true facet normal from the triangle's vertices; needed for
             tidally or rotationally distorted and non-radially pulsating
-            surfaces), or ``"auto"``: geometric for PHOEBE models (Roche
-            meshes), radial for SPICE meshes.
+            surfaces), or ``"auto"``: geometric for PHOEBE models and
+            :class:`~spice.models.roche.RocheModel` (Roche meshes), radial for
+            other SPICE meshes.
     """
     if normals not in NORMALS:
         raise ValueError(f"normals must be one of {NORMALS}, got {normals!r}")
-    if _is_phoebe(mesh) or normals == "geometric":
+    if _is_phoebe(mesh) or normals == "geometric" or (
+            normals == "auto" and getattr(mesh, "roche_parameters", None) is not None):
         return _face_geometry(mesh.mesh_elements, mesh.centers)[0]
     d = mesh.d_centers + mesh.center_pulsation_offsets
     return d / (jnp.linalg.norm(d, axis=1, keepdims=True) + 1e-12)
@@ -289,8 +294,10 @@ def coupling_matrix(target_points: Float[Array, "n_targets 3"],
     radiosity iteration, cost a matrix-vector product instead of recomputing
     the geometry.
     """
-    row = _coupling_row_fn(emitter_points, emitter_normals, emitter_areas, ld_law, ld_coeffs,
-                           occluder_centers, occluder_radii)
+    row = jax.checkpoint(_coupling_row_fn(emitter_points, emitter_normals, emitter_areas, ld_law,
+                                          ld_coeffs, occluder_centers, occluder_radii))
+    # Checkpointed: reverse mode keeps K and recomputes each row's intermediates,
+    # instead of holding several n_targets x n_emitters arrays.
     return jax.lax.map(lambda args: row(*args), (target_points, target_normals),
                        batch_size=batch_size)
 
@@ -487,7 +494,13 @@ def redistribute_absorbed(absorbed: Float[Array, "n"],
     global_part = jnp.sum(areas * absorbed) / total_area
     d = points - center
     sin_lat = jnp.sum(d * axis, axis=1) / (jnp.linalg.norm(d, axis=1) + 1e-30)
-    band = jnp.clip(jnp.floor(0.5 * (sin_lat + 1.0) * n_bands), 0, n_bands - 1).astype(jnp.int32)
+    # Faces lying on a band edge (symmetric meshes put faces exactly on the
+    # equator, an edge for even n_bands) go to the upper band; without the snap,
+    # rounding sends them either way and the result changes from epoch to epoch.
+    x = 0.5 * (sin_lat + 1.0) * n_bands
+    tol = _BAND_EDGE_EPS * jnp.finfo(x.dtype).eps * n_bands
+    x = jnp.where(jnp.abs(x - jnp.round(x)) < tol, jnp.round(x), x)
+    band = jnp.clip(jnp.floor(x), 0, n_bands - 1).astype(jnp.int32)
     band = jax.lax.stop_gradient(band)
     band_power = jax.ops.segment_sum(areas * absorbed, band, num_segments=n_bands)
     band_area = jax.ops.segment_sum(areas, band, num_segments=n_bands)
@@ -499,9 +512,11 @@ def redistribute_absorbed(absorbed: Float[Array, "n"],
 # -- Two-body radiosity ------------------------------------------------------
 
 REFLECTION_MODELS = ("wilson", "horvat")
-# Above this many target-emitter pairs per direction the solver recomputes the
-# geometry every pass instead of holding two dense matrices (~0.5 GB at float64).
-PRECOMPUTE_MAX_PAIRS = 32_000_000
+# Above this many target-emitter pairs per direction (after restricting to the
+# faces that can see the other body) the solver recomputes the geometry every
+# pass instead of holding two dense matrices (8 bytes per pair at float64:
+# ~1 GB each at the limit; enough for two 20480-face stars).
+PRECOMPUTE_MAX_PAIRS = 128_000_000
 
 
 class _Surface(NamedTuple):
@@ -510,6 +525,45 @@ class _Surface(NamedTuple):
     areas: Float[Array, "n"]
     center: Optional[Float[Array, "3"]] = None
     axis: Optional[Float[Array, "3"]] = None
+
+
+def _can_see(target: _Surface, source: _Surface) -> Float[Array, "n_target"]:
+    """Faces of ``target`` that may see some face of ``source`` (never misses one).
+
+    A face at ``p`` with normal ``n`` sees a point ``q`` only if ``n . (q - p) > 0``.
+    Every face centre of ``source`` lies within ``R`` of the mean centre ``c``, so
+    ``n . (q - p) <= n . (c - p) + R``: faces with ``n . (c - p) <= -R`` see none.
+    """
+    c = jnp.mean(source.points, axis=0)
+    radius = jnp.max(jnp.linalg.norm(source.points - c, axis=1))
+    reach = jnp.sum((c - target.points) * target.normals, axis=1)
+    return reach > -radius * (1.0 + 1e-9)
+
+
+def _concrete_int(x) -> Optional[int]:
+    try:
+        return int(x)
+    except Exception:  # traced
+        return None
+
+
+def visible_face_counts(surface1, surface2) -> Optional[Tuple[int, int]]:
+    """How many faces of each body may see the other (``None`` under tracing).
+
+    These bound the restricted coupling problem solved by
+    :func:`solve_mutual_radiosity`; pass the largest values over a batch of
+    epochs as ``n_visible`` when solving under ``jit`` / ``lax.map``.
+    """
+    s1, s2 = _Surface(*surface1), _Surface(*surface2)
+    c1 = _concrete_int(jnp.sum(_can_see(s1, s2)))
+    c2 = _concrete_int(jnp.sum(_can_see(s2, s1)))
+    return None if c1 is None or c2 is None else (c1, c2)
+
+
+def _round_up(count: int, n: int) -> int:
+    """Round a face count up (to 1/64 of the mesh) so nearby epochs share one compiled shape."""
+    step = max(1, n // 64)
+    return min(n, -(-max(count, 1) // step) * step)
 
 
 def solve_mutual_radiosity(surface1: Tuple,
@@ -529,7 +583,8 @@ def solve_mutual_radiosity(surface1: Tuple,
                            redistribution2: Tuple[float, float] = (0.0, 0.0),
                            n_bands: int = 32,
                            precompute: Optional[bool] = None,
-                           return_incident: bool = False):
+                           return_incident: bool = False,
+                           n_visible: Optional[Tuple[int, int]] = None):
     """Total outgoing bolometric flux of two convex bodies irradiating each other.
 
     Each surface is ``(points [R_sun], unit normals, areas [R_sun^2])``, plus
@@ -563,6 +618,12 @@ def solve_mutual_radiosity(surface1: Tuple,
             is several times faster for the meshes that fit.
         return_incident: Also return the flux *falling on* each element from
             the other body (input to :func:`scattered_light`).
+        n_visible: Upper bounds on how many faces of each body can see the other
+            (:func:`visible_face_counts`). Only those faces enter the coupling
+            (about a quarter of all pairs for a close binary): faces turned away
+            from the other body exchange no light, so the result is unchanged.
+            ``None``: counted from the surfaces, or, when they are traced (inside
+            ``jit``), no restriction. A bound that is too small gives NaN.
 
     Returns:
         ``(J1, J2)`` [erg/s/cm^2], or ``(J1, J2, E1, E2)`` with the incident
@@ -574,12 +635,45 @@ def solve_mutual_radiosity(surface1: Tuple,
         raise ValueError("n_iterations must be >= 1")
     s1, s2 = _Surface(*surface1), _Surface(*surface2)
     n1, n2 = s1.points.shape[0], s2.points.shape[0]
-    if precompute is None:
-        precompute = n1 * n2 <= PRECOMPUTE_MAX_PAIRS
     occl = dict(occluder_centers=occluder_centers, occluder_radii=occluder_radii,
                 batch_size=batch_size)
     refl_ld1 = ld1 if reflection == "wilson" else ("uniform", ())
     refl_ld2 = ld2 if reflection == "wilson" else ("uniform", ())
+
+    # Restrict the coupling to faces that can see the other body: fixed-size
+    # index lists (padding repeats face 0 with zero weight), operators that still
+    # map full-length vectors, so iteration and redistribution are unchanged.
+    see1, see2 = _can_see(s1, s2), _can_see(s2, s1)
+    if n_visible is None:
+        counts = visible_face_counts(s1, s2)
+        n_visible = None if counts is None else (_round_up(counts[0], n1), _round_up(counts[1], n2))
+    if n_visible is not None:
+        m1, m2 = min(int(n_visible[0]), n1), min(int(n_visible[1]), n2)
+        idx1 = jnp.nonzero(see1, size=m1, fill_value=0)[0]
+        idx2 = jnp.nonzero(see2, size=m2, fill_value=0)[0]
+        live1, live2 = jnp.arange(m1) < jnp.sum(see1), jnp.arange(m2) < jnp.sum(see2)
+        overflow = (jnp.sum(see1) > m1) | (jnp.sum(see2) > m2)
+        if _concrete_int(overflow) == 1:
+            raise ValueError(f"n_visible = {tuple(n_visible)} is smaller than the faces that can see "
+                             f"the other body ({int(jnp.sum(see1))}, {int(jnp.sum(see2))}).")
+    else:
+        m1, m2 = n1, n2
+        idx1, idx2 = jnp.arange(n1), jnp.arange(n2)
+        live1, live2 = jnp.ones(n1, dtype=bool), jnp.ones(n2, dtype=bool)
+        overflow = jnp.asarray(False)
+    if precompute is None:
+        precompute = m1 * m2 <= PRECOMPUTE_MAX_PAIRS
+
+    def restrict(surface, idx, live):
+        return _Surface(surface.points[idx], surface.normals[idx], surface.areas[idx] * live)
+
+    c1, c2 = restrict(s1, idx1, live1), restrict(s2, idx2, live2)
+
+    def lifted(op, target_idx, target_live, source_idx, n_target):
+        def apply(radiosity):
+            out = jnp.where(target_live, op(radiosity[source_idx]), 0.0)
+            return jnp.zeros(n_target, dtype=out.dtype).at[target_idx].add(out)
+        return apply
 
     def matrix_free(target, source, ld):
         law, coeffs = ld
@@ -593,17 +687,23 @@ def solve_mutual_radiosity(surface1: Tuple,
                             source.areas, law, coeffs, **occl)
         return lambda radiosity: k @ radiosity
 
+    def on1(build, ld):
+        return lifted(build(c1, c2, ld), idx1, live1, idx2, n1)
+
+    def on2(build, ld):
+        return lifted(build(c2, c1, ld), idx2, live2, idx1, n2)
+
     build = dense if precompute else matrix_free
     # Operators for the reflected (iterated) light, built once.
-    refl_on1 = build(s1, s2, refl_ld2)
-    refl_on2 = build(s2, s1, refl_ld1)
+    refl_on1 = on1(build, refl_ld2)
+    refl_on2 = on2(build, refl_ld1)
     # The intrinsic part never changes, so its contribution is computed once,
     # reusing the reflected-light operator when the laws coincide (wilson).
     # (Compared by law name only: coefficients may be traced JAX values.)
     same1 = reflection == "wilson" or ld1[0] == "uniform"
     same2 = reflection == "wilson" or ld2[0] == "uniform"
-    base_on1 = (refl_on1 if same2 else matrix_free(s1, s2, ld2))(intrinsic_flux2)
-    base_on2 = (refl_on2 if same1 else matrix_free(s2, s1, ld1))(intrinsic_flux1)
+    base_on1 = (refl_on1 if same2 else on1(matrix_free, ld2))(intrinsic_flux2)
+    base_on2 = (refl_on2 if same1 else on2(matrix_free, ld1))(intrinsic_flux1)
 
     def reprocess(incident, albedo, surface, redistribution):
         absorbed = (1.0 - albedo) * incident
@@ -628,6 +728,8 @@ def solve_mutual_radiosity(surface1: Tuple,
         inc2 = base_on2 + refl_on2(reproc1)
         reproc2 = reprocess(inc2, albedo2, s2, redistribution2)
     j1, j2 = intrinsic_flux1 + reproc1, intrinsic_flux2 + reproc2
+    # Under tracing a too-small n_visible cannot raise; make it impossible to miss.
+    j1, j2 = jnp.where(overflow, jnp.nan, j1), jnp.where(overflow, jnp.nan, j2)
     if return_incident:
         return j1, j2, inc1, inc2
     return j1, j2
@@ -662,7 +764,8 @@ def mutual_irradiation(body1,
                        n_bands: int = 32,
                        normals: str = "auto",
                        precompute: Optional[bool] = None,
-                       return_incident: bool = False):
+                       return_incident: bool = False,
+                       n_visible: Optional[Tuple[int, int]] = None):
     """Heat two bodies by each other's light (the reflection effect), from their intrinsic Teff.
 
     Solves :func:`solve_mutual_radiosity` on the two meshes as placed in the
@@ -692,7 +795,7 @@ def mutual_irradiation(body1,
             heat redistribution of each body (latitude about its ``rotation_axis``).
         n_bands: Latitude bands for horizontal redistribution.
         normals: See :func:`mesh_normals`.
-        precompute: See :func:`solve_mutual_radiosity`.
+        precompute, n_visible: See :func:`solve_mutual_radiosity`.
         return_incident: Also return each body's incident bolometric flux
             (for :func:`scattered_light`).
 
@@ -710,7 +813,8 @@ def mutual_irradiation(body1,
         reflection=reflection, n_iterations=n_iterations, batch_size=batch_size,
         occluder_centers=occluder_centers, occluder_radii=occluder_radii,
         redistribution1=tuple(redistribution1), redistribution2=tuple(redistribution2),
-        n_bands=n_bands, precompute=precompute, return_incident=return_incident)
+        n_bands=n_bands, precompute=precompute, return_incident=return_incident,
+        n_visible=n_visible)
     j1, j2 = out[0], out[1]
     heated = (_set_teff(body1, teff_index1, jnp.power(j1 / SIGMA_SB_CGS, 0.25)),
               _set_teff(body2, teff_index2, jnp.power(j2 / SIGMA_SB_CGS, 0.25)))
@@ -773,18 +877,98 @@ class IrradiationSettings(NamedTuple):
     batch_size: int = 256
 
 
-def apply_irradiation(body1, body2, settings: IrradiationSettings):
+def run_heating(body1, body2, settings: Optional[IrradiationSettings] = None, **kwargs):
+    """Heat two bodies by each other's light; returns ``(heated_body1, heated_body2)``.
+
+    The reflection-effect counterpart of :func:`~spice.models.roche.run_darkening`:
+    :func:`mutual_irradiation` with the settings given either as
+    :class:`IrradiationSettings` or as its keyword arguments (not both).
+
+    Heating must start from the intrinsic (un-heated) Teff. For a gravity-darkened
+    :class:`~spice.models.roche.RocheModel` that Teff is rebuilt from ``base_teff``
+    first, so calling this on an already-heated Roche pair gives the same result
+    instead of heating twice, and ``teff_index1``/``teff_index2`` may be left out.
+    Other meshes (spheres, PHOEBE models, ``override_teff=True``) are heated from
+    the Teff column as it is.
+
+    Args:
+        body1, body2: The two models, placed in the same frame (one epoch).
+        settings: Reflection settings; or pass the keyword arguments of
+            :func:`mutual_irradiation` instead.
+
+    Returns:
+        ``(heated_body1, heated_body2)``.
+    """
+    from .roche import _darken, is_roche
+    if settings is not None:
+        if kwargs:
+            raise ValueError("pass either settings or keyword arguments, not both.")
+        kwargs = settings._asdict()
+    body1, body2 = _darken(body1) if is_roche(body1) else body1, _darken(body2) if is_roche(body2) else body2
+    for key, body in (("teff_index1", body1), ("teff_index2", body2)):
+        if kwargs.get(key) is None:
+            index = _roche_teff_index(body)
+            if index is not None:
+                kwargs[key] = index
+    if kwargs.get("teff_index1") is None:
+        raise ValueError("pass teff_index1 (the Teff column of body1).")
+    return mutual_irradiation(body1, body2, **kwargs)
+
+
+def _roche_teff_index(body) -> Optional[int]:
+    rp = getattr(body, "roche_parameters", None)
+    if rp is None:
+        return None
+    try:
+        index = int(rp[7])
+    except Exception:  # traced
+        return None
+    return index if index >= 0 else None
+
+
+def apply_irradiation(body1, body2, settings: IrradiationSettings, n_visible=None):
     """Heat one epoch with ``settings`` (see :class:`IrradiationSettings`)."""
-    return mutual_irradiation(body1, body2, **settings._asdict())
+    return mutual_irradiation(body1, body2, **settings._asdict(), n_visible=n_visible)
 
 
-def apply_irradiation_stacked(bodies1, bodies2, settings: IrradiationSettings):
+def _stacked_visible_counts(bodies1, bodies2, normals):
+    """Largest :func:`visible_face_counts` over the epochs (``None`` if traced)."""
+    def counts(b1, b2):
+        s1, s2 = _mesh_surface(b1, normals), _mesh_surface(b2, normals)
+        return jnp.sum(_can_see(s1, s2)), jnp.sum(_can_see(s2, s1))
+    c1, c2 = jax.vmap(counts)(bodies1, bodies2)
+    c1, c2 = _concrete_int(jnp.max(c1)), _concrete_int(jnp.max(c2))
+    if c1 is None or c2 is None:
+        return None
+    n1, n2 = bodies1.centers.shape[-2], bodies2.centers.shape[-2]
+    return _round_up(c1, n1), _round_up(c2, n2)
+
+
+def apply_irradiation_stacked(bodies1, bodies2, settings: IrradiationSettings,
+                              epoch_invariant: bool = False):
     """Heat stacked-time models (leading time axis) epoch by epoch.
 
     Uses ``lax.map`` rather than ``vmap`` so memory stays that of one epoch
     (the coupling matrices are per epoch).
+
+    ``epoch_invariant=True`` heats the first epoch only and copies its heated
+    Teff to the others. Only valid when the two meshes are the same rigid
+    configuration at every epoch, up to a common rotation (a circular orbit of
+    two :class:`~spice.models.roche.RocheModel` stars, with no third-body
+    occluders); :func:`~spice.models.binary.evaluate_orbit_at_times` decides this.
     """
-    return jax.lax.map(lambda pair: apply_irradiation(pair[0], pair[1], settings),
+    if epoch_invariant:
+        first = jax.tree_util.tree_map(lambda x: x[0], (bodies1, bodies2))
+        h1, h2 = apply_irradiation(first[0], first[1], settings)
+        i1 = settings.teff_index1
+        i2 = i1 if settings.teff_index2 is None else settings.teff_index2
+
+        def copy(stacked, heated, index):
+            return stacked._replace(parameters=stacked.parameters.at[:, :, index].set(
+                heated.parameters[None, :, index]))
+        return copy(bodies1, h1, i1), copy(bodies2, h2, i2)
+    n_visible = _stacked_visible_counts(bodies1, bodies2, settings.normals)
+    return jax.lax.map(lambda pair: apply_irradiation(pair[0], pair[1], settings, n_visible),
                        (bodies1, bodies2))
 
 

@@ -60,6 +60,12 @@ heating never compounds:
     )
     primaries, secondaries = evaluate_orbit_at_times(binary, times, irradiation=settings)
 
+For a single epoch, :func:`~spice.models.irradiation.run_heating` takes two
+evaluated models and returns the heated pair, with the same settings or
+keyword arguments: ``b1, b2 = run_heating(b1, b2, settings)``. For Roche stars
+it starts from the intrinsic, gravity-darkened Teff (see "Effective
+temperature" in :doc:`binaries`), so calling it twice does not heat twice.
+
 The heated models go into :func:`~spice.spectrum.simulate_observed_flux` like
 any other. For this HW Vir-like pair the M dwarf's facing side reaches
 12,700 K and the V-band reflection hump is 0.12 mag:
@@ -130,10 +136,35 @@ Choosing the parameters
 
 ``precompute``
     Hold the two mesh-to-mesh coupling matrices in memory and iterate with
-    matrix-vector products. Chosen automatically up to 32 million element
-    pairs (about 5,600 x 5,600 elements), where it is several times faster; above
-    that the geometry is recomputed each pass to bound memory. Same result
-    either way.
+    matrix-vector products. Chosen automatically up to 128 million element
+    pairs (about 1 GB per matrix at float64), counting only the faces that can
+    see the other star (below), so two 20,480-face stars fit; above that the
+    geometry is recomputed each pass to bound memory. Same result either way.
+
+Cost
+^^^^
+
+Only faces that can see the other star exchange light: on a close pair, about
+half of each star's faces and a quarter of all face pairs. The solver keeps
+just those, so the result is unchanged. A face whose normal points
+away from every point of the other star's bounding sphere is left out, a test
+that never drops a face that contributes. One epoch of a close Roche pair
+(8 iterations) then takes 0.4 s at 5,120 faces per star and 5 s at 20,480
+(on a laptop CPU; 1.0 s and about 190 s before).
+
+The solver counts those faces itself. Inside your own ``jit`` it cannot count,
+and it falls back to all pairs (same result, slower) unless you pass the
+counts as ``n_visible`` (:func:`~spice.models.irradiation.visible_face_counts`;
+too small a bound gives NaN). The orbit functions do this for you: they count
+over all epochs before heating them.
+
+A circular orbit of two :class:`~spice.models.roche.RocheModel` stars is one
+rigid configuration that only turns with the orbit, so its heating is the same
+at every epoch. ``evaluate_orbit_at_times`` and
+``evaluate_orbit_at_times_stacked`` then heat the first epoch only and copy its
+Teff to the others (equal to the per-epoch result to about a millikelvin, the
+rounding of the orbit interpolation). Spheres, which do not turn with the orbit,
+and eccentric orbits are heated epoch by epoch.
 
 Heat redistribution
 -------------------
@@ -251,7 +282,8 @@ Validation against PHOEBE
 ``tutorial/paper_results/phoebe_spice_comparison/irradiation_comparison.py``
 compares SPICE with PHOEBE 2.4 (``irrad_method='wilson'`` and ``'horvat'``)
 on three detached systems (A + K, sdB + dM, twins), their eccentric versions
-(e = 0.3, 0.5) and tidally distorted (Roche) versions:
+(e = 0.3, 0.5) and tidally distorted (Roche) versions, with and without
+gravity darkening:
 
 * **Same triangles.** Run on PHOEBE's own meshes, SPICE's absorbed power agrees
   with PHOEBE's to 0.01-0.07%, and the per-element heating to 0.5% rms, at
@@ -262,6 +294,11 @@ on three detached systems (A + K, sdB + dM, twins), their eccentric versions
 * **Blackbody light curves**, each code with its own meshes: the reflection
   signal agrees to 0.001-0.015 mmag rms at 20,480 elements (on signals of
   4-118 mmag), converging about as 1/N.
+* **Native Roche light curves.** SPICE's own
+  :class:`~spice.models.roche.RocheModel` pair (tides, gravity darkening,
+  circular and e = 0.25 orbits), heated with
+  :func:`~spice.models.irradiation.run_heating`: the reflection signal of
+  9-34 mmag agrees to 0.004-0.023 mmag rms at 5120 faces (0.015-0.085 at 1280).
 * **Model atmospheres.** The MARCS emulator against PHOEBE's ck2004 and
   phoenix: the mean reflection brightening is within 1-4% of ck2004 (phoenix
   itself is 6-8% from ck2004). A smooth phase-dependent residual of

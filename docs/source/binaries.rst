@@ -117,8 +117,14 @@ without losing any of them from the calculation.
 Candidate face pairs come from a nearest-neighbour search, whose size ``k``
 and direction :meth:`~spice.models.binary.Binary.from_bodies` picks once, from the
 meshes as passed, so the meshes must already carry the line of sight they will
-be viewed along. ``k`` is estimated from the projected face
-sizes and face densities (clipped to 24-256). By default each occluded face
+be viewed along. ``k`` is measured on the sky: the largest number of front-facing
+occluder faces whose bounding circles can reach an occluded face, counted at
+several probe offsets across the disc, plus a 15% margin (clipped to 24-256).
+The number needed grows with resolution, because faces near the limb are
+foreshortened into dense slivers. Before December 2026 it was estimated from
+the mean face density, which under-counted at high resolution: a central
+eclipse at 5120 and 20480 faces came out 0.06-0.2% too shallow.
+By default each occluded face
 searches its ``k`` nearest occluder faces. When that would need more than 256
 neighbours and searching from the other side is cheaper, as for a small, finely
 meshed body in front of coarse faces (a planetary transit), the search runs from
@@ -128,6 +134,10 @@ Both directions sum the same overlapping pairs. Before the November 2026 fix
 the occluded-side search was simply capped in that case, which dropped most
 of the occluder faces, and transits came out about 49-62% too shallow. Redo
 transit light curves computed with earlier versions.
+
+Only the faces that can be involved are searched: the front-facing faces under
+the other body's sky disc. Only the pairs whose bounding circles overlap are
+clipped. An eclipse step at 20480 faces takes a few seconds instead of minutes.
 
 Passing ``n_neighbours1``/``n_neighbours2`` to ``from_bodies`` overrides the
 estimate and always uses the occluded-side search. If even the cheaper
@@ -441,9 +451,164 @@ the sdB + dM example, the physics, and the parameter choices in
 :doc:`irradiation`.
 
 These meshes are spheres. In a close pair, tidal distortion adds ellipsoidal
-variation of a similar or larger size, which this example leaves out. Use
-Roche meshes from PHOEBE (below) when it matters; they can be irradiated
-too.
+variation of a similar or larger size, which this example leaves out. Build
+the components as Roche meshes (next section) when it matters; they can be
+irradiated too.
+
+.. _tidally-distorted-roche-components:
+
+Tidally distorted (Roche) components
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+:class:`~spice.models.roche.RocheModel` meshes a star on its Roche
+equipotential: the surface of constant
+
+.. math::
+
+    \Omega = \frac{1}{r} + q\left(\frac{1}{r_2} - x\right)
+             + \frac{F^2 (1+q)}{2}\,(x^2 + y^2),
+
+in units of the separation, with the companion at :math:`(1, 0, 0)`,
+:math:`q = M_\mathrm{companion}/M_\star` and :math:`F` the synchronicity
+(spin over orbital rate). The equipotential is chosen so that the mesh
+encloses :math:`\tfrac43\pi R_\mathrm{equiv}^3`, as PHOEBE's ``requiv``
+does. Compared with an icosphere the model
+
+- takes :math:`\mu` from the true facet normals,
+- takes log g from the potential gradient (tides and rotation),
+- applies von Zeipel gravity darkening :math:`T^4 \propto g^\beta` to its Teff
+  column, keeping :math:`\sum A T^4` (the luminosity) at the input Teff
+  (see "Effective temperature" below),
+- carries the rigid rotation :math:`F\,\Omega_\mathrm{orb}`, and
+- is turned at every epoch so its long axis points at the companion.
+
+.. code-block:: python
+
+    from spice.models import RocheModel, critical_requiv
+    from spice.models.binary import Binary, add_orbit, evaluate_orbit_at_times
+
+    P = 1.0 / 365.25                          # 1 day, in years as add_orbit wants
+    hot = RocheModel.construct(5000, requiv=2.2, mass=2.0, companion_mass=1.0,
+                               parameters=[8000.0], parameter_names=["teff"],
+                               period=P, gravity_darkening=1.0)    # radiative
+    cool = RocheModel.construct(5000, requiv=1.4, mass=1.0, companion_mass=2.0,
+                                parameters=[5500.0], parameter_names=["teff"],
+                                period=P, gravity_darkening=0.32)  # convective
+    binary = add_orbit(Binary.from_bodies(hot, cool), P=P, ecc=0.0, T=0.0,
+                       i=np.deg2rad(75.0), omega=0.0, Omega=0.0, mean_anomaly=0.0,
+                       reference_time=0.0, vgamma=0.0, orbit_resolution_points=20000)
+    b1, b2 = evaluate_orbit_at_times(binary, times)
+
+Give each star the same ``period`` (or ``separation``) and the other star's
+mass: :func:`~spice.models.binary.add_orbit` refuses a pair whose shapes were
+built for a different orbit or mass ratio. A Roche component can be paired
+with a spherical one.
+
+**Effective temperature.** A Roche star keeps two temperatures, as it does for
+log g. ``mesh.base_teff`` is the *intrinsic* Teff of each element, before
+gravity darkening: the Teff you pass to ``construct`` (one value or one per
+element). The Teff column of ``mesh.parameters``, which the spectrum models
+read, is derived from it:
+
+.. math::
+    T_i = T_{\mathrm{base},i} \left(\frac{g_i^\beta \sum_j A_j}{\sum_j A_j g_j^\beta}\right)^{1/4},
+
+so a uniform base Teff keeps the luminosity :math:`\sum A T^4` at that Teff.
+The column is recomputed whenever the shape changes: at construction and at
+every epoch of an eccentric orbit, where gravity follows the separation.
+
+Change the temperature through the base, never by writing the column:
+
+- :func:`~spice.models.mesh_transform.update_parameter` and
+  :func:`~spice.models.mesh_transform.update_parameters` set the intrinsic Teff
+  of a Roche star, and the column is darkened again. This is differentiable, so
+  the intrinsic Teff can be fitted.
+- the spot functions (:func:`~spice.models.spots.add_spot`,
+  :func:`~spice.models.spots.add_spots` and the spherical-harmonic versions)
+  modify the base too, so spots keep their contrast through gravity darkening
+  and stay on the star at every epoch of an eccentric orbit.
+- :func:`~spice.models.roche.run_darkening` recomputes the column, optionally with
+  a new :math:`\beta` or intrinsic Teff (both differentiable).
+
+Darkening and heating are the two steps that turn the intrinsic Teff into the
+Teff that is synthesised, and each has a function that returns new models:
+
+.. code-block:: python
+
+    from spice.models import run_darkening, run_heating
+
+    star = run_darkening(star, beta=1.0)         # new beta, before Binary.from_bodies
+    b1, b2 = evaluate_orbit(binary, t)            # darkened for this epoch
+    b1, b2 = run_heating(b1, b2, albedo1=1.0, albedo2=0.6)   # reflection effect
+
+:func:`~spice.models.irradiation.run_heating` always starts from the
+intrinsic, darkened Teff of a Roche star (it calls ``run_darkening`` first), so
+calling it again on heated meshes does not heat them twice. The orbit functions
+do the same with ``irradiation=``. Edit the body before evaluating the orbit,
+or edit the evaluated meshes for a single epoch; editing a heated mesh
+recomputes the column from the base and drops the heating, so heat last.
+
+To bypass all of this, build the star with ``override_teff=True``, as
+``override_log_g=True`` does for log g: the Teff column is used exactly as
+passed and nothing changes it, not gravity darkening, not the orbit, not
+``update_parameter`` beyond setting the values you give. Use it to fit a Teff
+map element by element, or to impose a temperature distribution from another
+mechanism. ``base_teff`` is then ``None``. Up to December 2026 the column was
+darkened once at construction, so ``update_parameter`` on a Teff column
+overwrote the darkening, and on eccentric orbits any Teff change made after
+``add_orbit`` was silently replaced at every epoch.
+
+A star larger than its Roche lobe is refused (contact envelopes are not
+supported). :func:`~spice.models.roche.critical_requiv` gives the lobe's
+volume-equivalent radius, PHOEBE's ``requiv_max``, and a star built with
+exactly that radius is lobe-filling (semi-detached), with its L1 point as a
+cusp. The rotation is set by ``syncpar``, so
+:func:`~spice.models.mesh_transform.add_rotation` is refused.
+
+**Eccentric orbits.** With the companion at a separation :math:`d\,a` the
+potential becomes (Wilson 1979, as in PHOEBE)
+
+.. math::
+
+    \Omega = \frac{1}{r} + q\left(\frac{1}{r_2} - \frac{x}{d^2}\right)
+             + \frac{F^2 (1+q)}{2}\,(x^2 + y^2),
+
+still in units of the semi-major axis, with :math:`F` relative to the mean
+orbital rate. The star keeps its volume (``requiv``) and is re-shaped at every
+epoch. Re-solving the surface at every time would cost a full mesh solve per
+epoch; instead :func:`~spice.models.binary.add_orbit` solves it once at 12
+Chebyshev nodes in :math:`1/d` over :math:`[1/(1+e),\,1/(1-e)]` (linear in the
+cosine of the true anomaly) and stores, per vertex and face centre, the
+Chebyshev coefficients of the radius. Each epoch then evaluates a 12-term
+series, about a millisecond per star, and rebuilds the areas, log g, rotation
+velocities and gravity-darkened Teff from it. The table costs about 12 circular
+solves when the orbit is added (about 3 s for 1280 faces). The interpolation
+error is about 1e-9 in radius up to :math:`e = 0.6` and 1e-6 at
+:math:`e = 0.8`; call :func:`~spice.models.roche.roche_eccentric_shape` with a
+larger ``n_nodes`` before ``add_orbit`` to tighten it. ``add_orbit`` refuses a
+star that overflows its lobe at periastron, where the lobe is smallest
+(``critical_requiv(..., d=1 - e)``).
+
+Against PHOEBE on an eccentric orbit (same script with ``--ecc 0.2 --per0 60
+--r1 1.8 --r2 1.1``: the stars fill 84% and 71% of their periastron lobes), the
+periastron log g agrees to 0.001 dex, Teff to 0.3 K and the critical radius to
+0.07%, and the V light curve to 0.04 mmag rms (0.11 mmag at most); spherical
+components miss it by 9.7 mmag rms.
+
+Against PHOEBE (``tutorial/paper_results/phoebe_spice_comparison/roche_comparison.py``,
+the pair above at 82% and 72% of their critical radii, Planck atmospheres,
+``gravb_bol`` 0.32, ~5000 triangles each), the per-element log g agrees to 0.001 dex, the
+gravity-darkened Teff range to 1 K, the surface area to 0.03% and the
+critical radius to 0.1%. The Johnson V light curve, with 38 mmag of
+ellipsoidal variation and 338 mmag eclipses, agrees to 0.06 mmag rms (0.12
+mmag at most); spherical SPICE components miss it by 17 mmag rms.
+
+With irradiation on top (``irradiation_comparison.py --part lc --systems
+roche-hot-cool roche-twins roche-gd-hot-cool roche-ecc-hot-cool``: tides,
+von Zeipel darkening with ``gravb_bol`` 1.0/0.32, an e = 0.25 orbit, heated by
+:func:`~spice.models.irradiation.run_heating` every epoch), the reflection
+signal of 9-34 mmag agrees with PHOEBE's ``wilson`` and ``horvat`` to
+0.004-0.023 mmag rms at 5120 faces, about 4x better than at 1280.
 
 PHOEBE binaries
 ---------------

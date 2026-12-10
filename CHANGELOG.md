@@ -7,6 +7,70 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Native Roche geometry**, `spice.models.RocheModel`: a star meshed on its
+  Roche equipotential at the volume of `requiv`, with facet-normal μ,
+  log g from |∇Ω|, von Zeipel gravity darkening at conserved luminosity,
+  rigid `syncpar` rotation, and per-epoch orientation toward the companion
+  in `Binary` orbits. Lobe-filling stars are accepted; contact binaries are
+  refused. On eccentric orbits the shape is tabulated once
+  (Chebyshev series in 1/d) and re-evaluated at every epoch at constant
+  volume. Against PHOEBE: 0.06 mmag rms (circular) and 0.04 mmag rms
+  (e = 0.2) in V, versus 17 and 9.7 mmag for spheres. Differentiable with
+  respect to `requiv`, mass, `syncpar` and eccentricity. Helpers:
+  `roche_potential`, `critical_potential`, `critical_requiv`,
+  `roche_eccentric_shape`, `lagrange_l1`, `semi_major_axis`,
+  `eggleton_roche_lobe_radius`.
+- Intrinsic Teff for Roche stars: `MeshModel.base_teff` holds the
+  pre-darkening temperature and the Teff column is derived from it at every
+  shape change, so Teff edits and spots made after `add_orbit` persist.
+  `override_teff=True` uses the column as given. `run_darkening(mesh, beta,
+  base_teff)` re-darkens a mesh (differentiable, for fitting β);
+  `run_heating(body1, body2, ...)` irradiates a pair without heating twice.
+- `correct_area_excess(mesh)` (opt-in): removes the faceted mesh's flux
+  bias from its surface-area excess (4.0e-3 at 320 faces, 9.9e-4 at 1280,
+  2.5e-4 at 5120, 6.2e-5 at 20480). Off by default, which keeps PHOEBE's
+  volume convention and earlier results.
+- `visible_face_counts(surface1, surface2)` and an `n_visible` argument for
+  the irradiation solvers (see *Changed*).
+- Mesh convergence study
+  (`tutorial/paper_results/mesh_convergence/convergence.py`) and a *Flux
+  accuracy and out-of-eclipse normalisation* section on the *Performance*
+  page. Native Roche + irradiation validated against PHOEBE light curves
+  (0.004–0.023 mmag rms on 9–34 mmag reflection signals at 5120 faces).
+
+### Changed
+- **Occlusion is much faster.** Orbit epochs are evaluated sequentially
+  (`lax.map`), so eclipse handling is skipped where the two bodies' sky
+  discs do not touch; the neighbour search covers only faces under the
+  other body's disc, and only pairs whose bounding circles overlap are
+  clipped. 16 epochs at 5000 faces: 160 s → 5.8 s; an eclipse step at
+  20480 faces: 70–430 s → 2.5–4.5 s. Results are unchanged. Calling
+  `jax.vmap` over times yourself brings back the old cost.
+- **Irradiation is faster.** The coupling is built only between faces that
+  can see the companion (about a quarter of the pairs; no face is ever
+  missed). Per epoch at 5120 faces: 1.03 s → 0.37 s; at 20480: ~190 s →
+  5.3 s. Under your own `jit` the count cannot be taken and all faces are
+  used; pass `n_visible` (from `visible_face_counts`) to keep the speed-up.
+  Too small an `n_visible` raises an error, or gives NaN under `jit`. The
+  limit for keeping coupling matrices in memory rose from 32M to 128M face
+  pairs, and their construction is checkpointed for reverse-mode gradients.
+- Light curves of circular `RocheModel` pairs are heated once and the
+  heated Teff reused at every epoch (the configuration is rigid; agrees
+  with per-epoch heating to < 5 mK). Spheres, mixed pairs and eccentric
+  orbits are still heated at every epoch.
+
+### Fixed
+- **Eclipses at high resolution were too shallow** (0.06–0.2% of the
+  depth): the number of occluder faces searched per face was estimated and
+  did not grow with resolution. It is now measured when the binary is set
+  up. A 0.7 R sphere centred on a 1 R one now hides 0.49 of the disc
+  (previously 0.4897 at 5120 and 0.4889 at 20480 faces).
+- Horizontal heat redistribution (`redistribute_absorbed`) put faces lying
+  exactly on a latitude-band edge, such as the equator of a symmetric mesh,
+  in either band depending on rounding, so heated Teff changed with
+  orientation by up to 266 K. Such faces now always go to the upper band.
+
 ## [1.10.0] - 2026-12-02
 
 ### Added

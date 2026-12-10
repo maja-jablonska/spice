@@ -10,6 +10,7 @@ import numpy as np
 
 from .mesh_generation import face_center
 from .mesh_model import MeshModel, _default_rotation_axis
+from .roche import edits_base_teff
 try:
     from spice.models.phoebe_model import PhoebeModel
 except Exception:
@@ -61,6 +62,10 @@ def _is_phoebe_model(mesh: MeshModel) -> bool:
     return phoebe_model_class is not None and isinstance(mesh, phoebe_model_class)
 
 
+def _is_roche(mesh) -> bool:
+    return getattr(mesh, "roche_parameters", None) is not None
+
+
 @jax.jit
 def _transform(mesh: MeshModel, vector: ArrayLike) -> MeshModel:
     return mesh._replace(center=vector)
@@ -95,9 +100,14 @@ def _update_parameter(mesh: MeshModel, parameter_index: int, parameter_values: F
     return mesh._replace(parameters=mesh.parameters.at[:, parameter_index].set(parameter_values))
 
 
+@edits_base_teff
 def update_parameter(mesh: MeshModel, parameter: Union[str, int, ArrayLike], parameter_values: Float[Array, "n_mesh_elements n_parameters"], parameter_names: List[str] = None) -> MeshModel:
     """
     Update a specific parameter or set of parameters in the mesh model.
+
+    On a gravity-darkened :class:`~spice.models.roche.RocheModel` a Teff edit acts on the
+    intrinsic ``base_teff`` and the Teff column is darkened again (see "Effective
+    temperature" in the binaries docs); with ``override_teff=True`` it sets the column.
 
     This function allows updating one or multiple parameters of the mesh model. It can handle
     parameter specification by name (string), index (integer), or an array-like of indices.
@@ -154,9 +164,14 @@ def _update_parameters(mesh: MeshModel, parameter_indices: ArrayLike, parameter_
     return mesh._replace(parameters=updated_parameters)
 
 
+@edits_base_teff
 def update_parameters(mesh: MeshModel, parameters: Union[List[str], List[int]], parameter_values: Float[Array, "n_mesh_elements n_parameters"], parameter_names: List[str] = None) -> MeshModel:
     """
     Update multiple parameters in the mesh model simultaneously.
+
+    On a gravity-darkened :class:`~spice.models.roche.RocheModel` a Teff edit acts on the
+    intrinsic ``base_teff`` and the Teff column is darkened again (see "Effective
+    temperature" in the binaries docs); with ``override_teff=True`` it sets the column.
 
     This function allows updating multiple parameters of the mesh model at once. It can handle
     parameter specification by names (list of strings) or indices (list of integers).
@@ -295,11 +310,16 @@ def add_rotation(mesh: MeshModel,
         MeshModel: The mesh model with updated rotation parameters.
 
     Raises:
-        ValueError: If the mesh model is an instance of PhoebeModel, indicating it is read-only.
+        ValueError: If the mesh model is an instance of PhoebeModel, indicating it is read-only,
+            or a RocheModel, whose rotation is set by ``syncpar`` at construction.
     """
     if _is_phoebe_model(mesh):
         raise ValueError(
             "PHOEBE models are read-only in SPICE - the rotation is already evaluated in the PHOEBE model.")
+    if _is_roche(mesh):
+        raise ValueError(
+            "RocheModel rotation is the synchronous rotation set by syncpar at construction; "
+            "it is turned along the orbit by evaluate_orbit.")
     if rotation_axis is None:
         # Derive the default from the mesh's own line of sight rather than a
         # module constant, so it can never come out parallel to it. A parallel
@@ -399,11 +419,16 @@ def evaluate_rotation(mesh: MeshModel, t: float) -> MeshModel:
         MeshModel: The mesh model with updated rotation parameters.
 
     Raises:
-        ValueError: If the mesh model is an instance of PhoebeModel, indicating it is read-only.
+        ValueError: If the mesh model is an instance of PhoebeModel, indicating it is read-only,
+            or a RocheModel, whose rotation is set by ``syncpar`` at construction.
     """
     if _is_phoebe_model(mesh):
         raise ValueError(
             "PHOEBE models are read-only in SPICE - the rotation is already evaluated in the PHOEBE model.")
+    if _is_roche(mesh):
+        raise ValueError(
+            "RocheModel rotation is the synchronous rotation set by syncpar at construction; "
+            "it is turned along the orbit by evaluate_orbit.")
     return _evaluate_rotation(mesh, t)
 
 
