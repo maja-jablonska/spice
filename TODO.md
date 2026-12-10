@@ -62,6 +62,6 @@ Collected 2026-12-08 after the Roche, occlusion and mesh-convergence work
 ## Housekeeping
 
 - [ ] Push `roche-shapes` and `mesh-convergence-study`, open PR(s).
-- [ ] CHANGELOG entries: `RocheModel` + eccentric re-shaping, occlusion speed-ups, the
-      measured neighbour count (high-resolution eclipses were 0.06-0.2% too shallow),
-      `correct_area_excess`.
+- [x] CHANGELOG entries (Unreleased): `RocheModel` + eccentric re-shaping, intrinsic Teff,
+      occlusion and irradiation speed-ups, the measured neighbour count, the band-edge
+      fix, `correct_area_excess`.
