@@ -373,6 +373,8 @@ See :doc:`irradiation`.
 
 .. autofunction:: spice.models.irradiation.solve_mutual_radiosity
 
+.. autofunction:: spice.models.irradiation.visible_face_counts
+
 .. autofunction:: spice.models.irradiation.redistribute_absorbed
 
 .. autofunction:: spice.models.irradiation.scattered_light

@@ -136,10 +136,35 @@ Choosing the parameters
 
 ``precompute``
     Hold the two mesh-to-mesh coupling matrices in memory and iterate with
-    matrix-vector products. Chosen automatically up to 32 million element
-    pairs (about 5,600 x 5,600 elements), where it is several times faster; above
-    that the geometry is recomputed each pass to bound memory. Same result
-    either way.
+    matrix-vector products. Chosen automatically up to 128 million element
+    pairs (about 1 GB per matrix at float64), counting only the faces that can
+    see the other star (below), so two 20,480-face stars fit; above that the
+    geometry is recomputed each pass to bound memory. Same result either way.
+
+Cost
+^^^^
+
+Only faces that can see the other star exchange light: on a close pair, about
+half of each star's faces and a quarter of all face pairs. The solver keeps
+just those, so the result is unchanged. A face whose normal points
+away from every point of the other star's bounding sphere is left out, a test
+that never drops a face that contributes. One epoch of a close Roche pair
+(8 iterations) then takes 0.4 s at 5,120 faces per star and 5 s at 20,480
+(on a laptop CPU; 1.0 s and about 190 s before).
+
+The solver counts those faces itself. Inside your own ``jit`` it cannot count,
+and it falls back to all pairs (same result, slower) unless you pass the
+counts as ``n_visible`` (:func:`~spice.models.irradiation.visible_face_counts`;
+too small a bound gives NaN). The orbit functions do this for you: they count
+over all epochs before heating them.
+
+A circular orbit of two :class:`~spice.models.roche.RocheModel` stars is one
+rigid configuration that only turns with the orbit, so its heating is the same
+at every epoch. ``evaluate_orbit_at_times`` and
+``evaluate_orbit_at_times_stacked`` then heat the first epoch only and copy its
+Teff to the others (equal to the per-epoch result to about a millikelvin, the
+rounding of the orbit interpolation). Spheres, which do not turn with the orbit,
+and eccentric orbits are heated epoch by epoch.
 
 Heat redistribution
 -------------------

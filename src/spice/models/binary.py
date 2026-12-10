@@ -710,7 +710,8 @@ def evaluate_orbit_at_times(binary: Binary, times: ArrayLike, irradiation=None) 
                                                n_neighbors2=int(binary.n_neighbours2),
                                                from_occluder1=bool(binary.occlusion_from_occluder1),
                                                from_occluder2=bool(binary.occlusion_from_occluder2))
-            heated = apply_irradiation_stacked(stacked[0], stacked[1], irradiation)
+            heated = apply_irradiation_stacked(stacked[0], stacked[1], irradiation,
+                                               epoch_invariant=_heating_is_epoch_invariant(binary))
             n_t = len(times)
             result = tuple([jax.tree_util.tree_map(lambda x, k=k: x[k], body) for k in range(n_t)]
                            for body in heated)
@@ -759,5 +760,24 @@ def evaluate_orbit_at_times_stacked(binary: Binary, times: ArrayLike, irradiatio
         )
     if irradiation is not None:
         from spice.models.irradiation import apply_irradiation_stacked
-        stacked = apply_irradiation_stacked(stacked[0], stacked[1], irradiation)
+        stacked = apply_irradiation_stacked(stacked[0], stacked[1], irradiation,
+                                            epoch_invariant=_heating_is_epoch_invariant(binary))
     return stacked
+
+
+def _heating_is_epoch_invariant(binary) -> bool:
+    """True when mutual heating is the same at every epoch, so it is computed once.
+
+    Two :class:`~spice.models.roche.RocheModel` stars on a circular orbit are a
+    rigid configuration that only turns with the orbit (shape, gravity darkening
+    and any spots are fixed in the corotating frame), and heating does not depend
+    on the observer. Spheres (which do not turn with the orbit) and eccentric
+    orbits (whose shapes and separation change) are heated epoch by epoch.
+    """
+    from spice.models.roche import is_roche
+    if not (is_roche(binary.body1) and is_roche(binary.body2)):
+        return False
+    try:
+        return float(binary.ecc) == 0.0
+    except Exception:  # traced
+        return False

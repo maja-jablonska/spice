@@ -22,11 +22,29 @@ Collected 2026-12-08 after the Roche, occlusion and mesh-convergence work
       `irradiation_comparison.py --part lc --systems roche-*` (circular, gravity-darkened,
       e = 0.25). Reflection signal 9-34 mmag agrees to 0.004-0.023 mmag rms at 5120
       faces, 0.015-0.085 at 1280 (outputs in `irradiation_out/roche_lc`).
-- [ ] **Cost scales as N1 x N2 per epoch.** Restrict to mutually visible faces, as the
-      occlusion search now does (`_candidate_neighbours` / `_pair_overlaps` in
-      `mesh_view.py`).
+- [x] **Cost scales as N1 x N2 per epoch.** Done 2026-12-09: only faces that can see
+      the other body (about a quarter of the pairs); see below.
+- [ ] Eager `run_heating` / `mutual_irradiation` calls pay ~0.2 s of op-by-op dispatch
+      per call (dominant at 1280 faces); the orbit functions run compiled. A cached
+      jitted core would remove it.
 - [ ] **Add irradiation to the convergence study** (`tutorial/paper_results/mesh_convergence`).
 - [ ] Self-irradiation (needed for contact binaries / concave surfaces).
+- [x] **Bug: horizontal redistribution is rounding-dependent at band edges.** Fixed
+      2026-12-09 (faces on an edge go to the upper band). Symmetric
+      meshes put faces exactly on the equator (sin lat ~ +-1e-17), an edge for even
+      `n_bands`; they flip between bands 15/16 from epoch to epoch and shift both band
+      means (up to 266 K on the roche-hot-cool pair, 1280 faces). Fix: a small offset
+      in the binning in `redistribute_absorbed` (found 2026-12-09).
+- [x] **Irradiation speed-ups, verified safe and implemented 2026-12-09** (5120: 1.0 -> 0.4 s,
+      20480: ~190 -> 5 s per epoch; circular Roche LCs heat once):
+      (a) compact to faces that can see the companion (n.(c - p) > -R_max): 0 faces
+      missed in 18 configurations, results equal to 6e-16, gradients equal; 4.8x faster
+      build, 74% less memory, makes 20480 faces dense (~190 s -> ~3 s per epoch).
+      (b) circular RocheModel pairs heat identically at every epoch (spread <= 1.4e-3 K
+      on 500-2300 K heating; any i/omega/Omega/syncpar/spots/darkening/horvat/global
+      redistribution): heat once per light curve. Must NOT be used for eccentric
+      orbits, spheres or third-body occluders (spread 850-1500 K); horizontal
+      redistribution only after the band-edge fix above.
 
 ## Meshes
 
