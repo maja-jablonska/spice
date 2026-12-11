@@ -9,6 +9,11 @@ Collected 2026-12-08 after the Roche, occlusion and mesh-convergence work
       2026-12-08: intrinsic `base_teff` field, Teff column derived from it at every
       shape change, edits (update_parameter, spots) act on the base, `override_teff`
       to bypass, `run_darkening` to change/fit beta.
+- [x] **Pulsation-induced Teff changes** (2026-12-11, branch `pulsation-teff`): assumed
+      law (`"adiabatic"`, `PulsationTeff(f_T, psi_T)`), fitted (same parameters, or a free
+      dT/T series), user override (`evaluate_pulsations(teff_law=...)`).
+- [ ] **Advance pulsations inside the orbit functions** (per-epoch geometry and Teff, then
+      heating per epoch; heat-once must then be off for pulsating bodies).
 - [ ] **Pulsations on `RocheModel`** are allowed but never validated: spherical-harmonic
       modes are placed on the distorted surface.
 - [ ] **Contact binaries** are refused. They need a common-envelope surface construction

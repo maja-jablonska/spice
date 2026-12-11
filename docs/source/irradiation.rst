@@ -166,6 +166,12 @@ Teff to the others (equal to the per-epoch result to about a millikelvin, the
 rounding of the orbit interpolation). Spheres, which do not turn with the orbit,
 and eccentric orbits are heated epoch by epoch.
 
+**Pulsating stars.** Give the modes a Teff law (:ref:`pulsation-teff`) and
+evaluate the pulsations before heating: the heating then starts from the
+pulsating Teff, also on Roche stars. The orbit functions do not advance
+pulsations, so heat each pulsation phase yourself with
+:func:`~spice.models.irradiation.run_heating`.
+
 **Mesh resolution.** The reflection signal converges as fast as the rest of the
 light curve (:ref:`flux accuracy <flux-accuracy>` on the *Performance* page): on a
 26 ppt hump its error is 8e-5 at 320 faces per star, 1.8e-5 at 1280 and 3.6e-6 at

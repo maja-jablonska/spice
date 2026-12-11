@@ -322,6 +322,72 @@ entry per mode (``None`` keeps that mode standing):
 For line-profile variations produced by these modes, see
 :ref:`nonradial-lpv`.
 
+.. _pulsation-teff:
+
+Temperature changes
+^^^^^^^^^^^^^^^^^^^
+
+By default pulsations move the surface only: areas, velocities and log g
+change, the Teff column does not. Give a mode a Teff law with ``teff=`` (and
+``teff_index=``, the Teff column, unless the mesh is a
+:class:`~spice.models.roche.RocheModel`). The relative change follows the
+mode's own pattern, standing or travelling. There are three ways to set it.
+
+**An assumed law.** ``teff="adiabatic"`` uses
+:func:`~spice.models.mesh_transform.adiabatic_teff`: at the photosphere
+:math:`\delta P/P \approx \delta g/g = -(2 + \sigma^2)\,\xi_r/R`, with
+:math:`\sigma^2 = \omega^2 R^3/GM`, and
+:math:`\delta T/T = \nabla_\mathrm{ad}\,\delta P/P`, so the star is hottest when
+smallest and Teff follows the displacement without lag. Real stars are
+non-adiabatic near the surface: for a chosen coupling use
+:class:`~spice.models.mesh_transform.PulsationTeff`,
+
+.. math::
+
+   \frac{\delta T}{T} = f_T\, a_r\!\left(t + \frac{\psi_T P}{2\pi}\right) Y + s(t)\, Y,
+
+where :math:`a_r` is the mode's radial displacement series (in stellar radii),
+:math:`Y` its peak-normalised pattern, :math:`f_T` the coupling and
+:math:`\psi_T` the phase by which Teff leads the displacement (the usual
+non-adiabatic parametrisation, e.g. Dupret et al. 2003), and :math:`s` an
+optional free Fourier series of :math:`\delta T/T`.
+
+.. code-block:: python
+
+    from spice.models import PulsationTeff
+
+    cepheid = add_pulsation(star, 0, 0, 5.37, radial, teff_index=0,
+                            teff=PulsationTeff(f_T=-6.0, psi_T=0.4))
+    hot_phase = evaluate_pulsations(cepheid, 2.0)       # Teff column now pulsates
+
+**Fitted from data.** The same parameters are differentiable: fit
+``f_T``/``psi_T`` (two numbers per mode, Teff tied to the displacement), or the
+free series ``PulsationTeff(series=[[amplitude, phase], ...])``, which lets the
+Teff curve take any shape, for instance a Cepheid whose temperature curve is
+more skewed than its radius curve. Both can be used together.
+
+**Your own law.** ``evaluate_pulsations(mesh, t, teff_law=f)`` replaces the
+modes' laws with ``f(mesh, t, state)``, which returns
+:math:`\delta T/T` per element (or one value). ``mesh`` is the displaced mesh
+(areas, log g and velocities at ``t``); ``state``
+(:class:`~spice.models.mesh_transform.PulsationTeffState`) holds each mode's
+:math:`\xi_r/R` and the modes' own result ``state.default``, to modify or
+extend. Written in JAX, it compiles and differentiates like the built-in laws:
+
+.. code-block:: python
+
+    # Teff from the local area change (a constant-flux toy law)
+    law = lambda mesh, t, state: -0.25 * (mesh.areas / mesh.base_areas - 1.0)
+    pulsating = evaluate_pulsations(star_with_modes, t, teff_law=law, teff_index=0)
+
+The Teff column is multiplied by :math:`1 + \delta T/T`. Each evaluation
+replaces the previous factor instead of compounding it, and
+``reset_pulsations`` restores the original Teff. On a gravity-darkened
+:class:`~spice.models.roche.RocheModel` the factor multiplies the darkened Teff
+and survives re-darkening and :func:`~spice.models.irradiation.run_heating`, so
+irradiation heats the pulsating surface. Evaluate the pulsations first, then
+heat: the binary orbit functions do not advance pulsations.
+
 Tilted Pulsation Axis
 ^^^^^^^^^^^^^^^^^^^^^
 

@@ -31,6 +31,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bias from its surface-area excess (4.0e-3 at 320 faces, 9.9e-4 at 1280,
   2.5e-4 at 5120, 6.2e-5 at 20480). Off by default, which keeps PHOEBE's
   volume convention and earlier results.
+- **Pulsation-induced Teff changes.** `add_pulsation(..., teff=, teff_index=)`
+  gives a mode a Teff law: `"adiabatic"` (`adiabatic_teff`,
+  δT/T = −∇_ad (2 + σ²) ξ_r/R), or `PulsationTeff(f_T, psi_T, series)`, a
+  coupling and phase lag to the radial displacement and/or a free δT/T Fourier
+  series, all differentiable for fitting. `evaluate_pulsations(..., teff_law=)`
+  takes a user function instead (it receives each mode's ξ_r/R and the built-in
+  result). The factor replaces, not compounds, on re-evaluation, is undone by
+  `reset_pulsations`, and on Roche stars survives re-darkening and
+  `run_heating`. Pulsations without a Teff law behave as before.
 - `visible_face_counts(surface1, surface2)` and an `n_visible` argument for
   the irradiation solvers (see *Changed*).
 - Mesh convergence study

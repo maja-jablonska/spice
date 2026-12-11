@@ -325,10 +325,13 @@ def _teff_mask(mesh):
 
 
 def _darken(mesh):
-    """Write ``base_teff`` times the gravity-darkening factor into the Teff column."""
+    """Write ``base_teff`` times the gravity-darkening factor (and any pulsation factor) into the Teff column."""
     if getattr(mesh, "base_teff", None) is None:
         return mesh
     teff = mesh.base_teff * _darkening_scale(mesh.log_gs, mesh.base_areas, mesh.roche_parameters[6])
+    factor = getattr(mesh, "teff_pulsation_factor", None)
+    if factor is not None:                       # pulsation acts on the darkened Teff
+        teff = teff * factor
     return mesh._replace(parameters=jnp.where(_teff_mask(mesh)[None, :], teff[:, None], mesh.parameters))
 
 
