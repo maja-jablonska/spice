@@ -166,6 +166,12 @@ Teff to the others (equal to the per-epoch result to about a millikelvin, the
 rounding of the orbit interpolation). Spheres, which do not turn with the orbit,
 and eccentric orbits are heated epoch by epoch.
 
+**Mesh resolution.** The reflection signal converges as fast as the rest of the
+light curve (:ref:`flux accuracy <flux-accuracy>` on the *Performance* page): on a
+26 ppt hump its error is 8e-5 at 320 faces per star, 1.8e-5 at 1280 and 3.6e-6 at
+5120. Horizontal redistribution needs more faces per latitude band: its error is
+7x larger at 320 faces and 3x at 1280.
+
 Heat redistribution
 -------------------
 

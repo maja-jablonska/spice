@@ -14,6 +14,10 @@ linear limb darkening u = 0.6 unless stated), at icosphere resolutions
 * ``eclipse``  -- two spheres (R 1.0 and 0.7), central and grazing chords.
 * ``transit``  -- a dark planet (Rp/R = 0.1, 1280 faces) across the star,
   central chord; uniform star has an analytic (circle overlap) reference.
+* ``irradiation`` -- reflection effect of an A + K pair (10000 K + 5000 K,
+  P = 0.55 d, i = 80 deg, with eclipses) as Roche stars (wilson, horvat, horvat
+  with horizontal redistribution on the K star) and as spheres (wilson). The
+  reflection signal heated / unheated isolates the error of the heating.
 
 Errors are split into a *bias* (mean flux offset; a scale factor in any fit
 absorbs it) and a *shape* error (rms after dividing by the mean flux; this
@@ -22,7 +26,7 @@ analytic one exists.
 
 Usage::
 
-    python convergence.py [--levels 320 1280 5120 20480] [--cases sphere roche spot eclipse transit]
+    python convergence.py [--levels 320 1280 5120 20480] [--cases sphere roche spot eclipse transit irradiation]
 """
 import argparse
 import json
@@ -211,7 +215,86 @@ def case_transit(levels):
     return out
 
 
-CASES = dict(sphere=case_sphere, roche=case_roche, spot=case_spot, eclipse=case_eclipse, transit=case_transit)
+# Irradiated pair: the roche-hot-cool system of the PHOEBE comparison
+# (tutorial/paper_results/phoebe_spice_comparison/irradiation_comparison.py).
+IRR = dict(m1=2.0, m2=1.0, r1=1.6, r2=0.9, teff1=10000.0, teff2=5000.0,
+           period_days=0.55, incl=80.0, albedo1=0.0, albedo2=0.4,
+           ld_law="logarithmic", ld_coeffs=(0.45, 0.20))
+DAYS_TO_YR = 1.0 / 365.25
+
+
+def _irradiated_pair(n, shape):
+    import jax.numpy as jnp
+    from spice.models import IcosphereModel, RocheModel
+    from spice.models.binary import Binary, add_orbit
+    from spice.models.mesh_view import get_mesh_view
+    p = IRR
+    period = p["period_days"] * DAYS_TO_YR
+    if shape == "roche":
+        # no gravity darkening: the heating alone is studied
+        b1 = RocheModel.construct(n, p["r1"], p["m1"], p["m2"], [p["teff1"]], ["teff"],
+                                  period=period, gravity_darkening=0.0, teff_index=0)
+        b2 = RocheModel.construct(n, p["r2"], p["m2"], p["m1"], [p["teff2"]], ["teff"],
+                                  period=period, gravity_darkening=0.0, teff_index=0)
+    else:
+        b1 = IcosphereModel.construct(n, p["r1"], p["m1"], [p["teff1"]], ["teff"])
+        b2 = IcosphereModel.construct(n, p["r2"], p["m2"], [p["teff2"]], ["teff"])
+    los = jnp.array([0.0, 0.0, -1.0])
+    binary = Binary.from_bodies(get_mesh_view(b1, los), get_mesh_view(b2, los))
+    return add_orbit(binary, P=period, ecc=0.0, T=0.0, i=jnp.deg2rad(p["incl"]),
+                     omega=0.0, Omega=0.0, vgamma=0.0, reference_time=0.0,
+                     mean_anomaly=0.0, orbit_resolution_points=4000)
+
+
+def case_irradiation(levels):
+    """Reflection effect of an A + K pair (Roche and spheres) at i = 80 (with eclipses).
+
+    For each scheme the light curve is evaluated with and without heating; the
+    *reflection signal* is the ratio heated / unheated, so mesh errors common to
+    both (limb, eclipse edges) cancel and what is left is the error of the heating.
+    Circular Roche pairs are heated once; spheres are heated at every epoch.
+    """
+    from spice.models.binary import evaluate_orbit_at_times
+    from spice.models.irradiation import IrradiationSettings
+    p = IRR
+    f = flux_fn()
+    times = np.linspace(0.0, p["period_days"], N_PHASE, endpoint=False) * DAYS_TO_YR
+    schemes = {
+        "wilson": dict(reflection="wilson"),
+        "horvat": dict(reflection="horvat"),
+        "horvat_horizontal": dict(reflection="horvat", redistribution2=(0.0, 0.5)),
+    }
+    out = {}
+    for shape, names in (("roche", list(schemes)), ("sphere", ["wilson"])):
+        res = {name: {} for name in names}
+        for n in levels:
+            binary = _irradiated_pair(n, shape)
+            t0 = time.time()
+            b1s, b2s = evaluate_orbit_at_times(binary, times)
+            base = np.array([f(a) + f(b) for a, b in zip(b1s, b2s)])
+            t_orbit = time.time() - t0
+            for name in names:
+                settings = IrradiationSettings(
+                    teff_index1=0, teff_index2=0, albedo1=p["albedo1"], albedo2=p["albedo2"],
+                    ld_law1=p["ld_law"], ld_coeffs1=p["ld_coeffs"], **schemes[name])
+                t0 = time.time()
+                h1s, h2s = evaluate_orbit_at_times(binary, times, irradiation=settings)
+                heated = np.array([f(a) + f(b) for a, b in zip(h1s, h2s)])
+                t_heat = time.time() - t0
+                res[name][n] = dict(
+                    n_faces=int(binary.body1.faces.shape[0]), curve=heated.tolist(),
+                    unheated=base.tolist(), reflection=(heated / base).tolist(),
+                    teff2_max=float(max(np.max(np.asarray(b.parameters[:, 0])) for b in h2s)),
+                    seconds_orbit=t_orbit, seconds_heated=t_heat)
+                print(f"  {shape} {name} n={n}: orbit {t_orbit:.1f} s, heated {t_heat:.1f} s, "
+                      f"reflection peak-to-peak {np.ptp(heated / base) * 1e3:.2f} ppt", flush=True)
+        for name in names:
+            out[f"{shape}_{name}"] = res[name]
+    return out
+
+
+CASES = dict(sphere=case_sphere, roche=case_roche, spot=case_spot, eclipse=case_eclipse,
+             transit=case_transit, irradiation=case_irradiation)
 
 
 def summarise(name, data, levels):
@@ -222,6 +305,17 @@ def summarise(name, data, levels):
             d = data[n]
             rows.append((name, "", d["n_faces"], d["projected_area_bias"], d["projected_area_jitter"],
                          d["limb_ratio_bias"], d["ld_flux_jitter"]))
+        return rows
+    if name == "irradiation":
+        for sub, res in data.items():
+            ref = np.asarray(res[ref_n]["curve"])
+            refl_ref = np.asarray(res[ref_n]["reflection"])
+            for n in levels:
+                s = split(res[n]["curve"], ref)
+                d = np.asarray(res[n]["reflection"]) - refl_ref
+                rows.append((name, sub, res[n]["n_faces"], s["bias"], s["shape_rms"],
+                             float(np.sqrt(np.mean(d ** 2))), float(np.max(np.abs(d))),
+                             float(np.ptp(res[n]["reflection"]))))
         return rows
     for sub, res in data.items():
         ref = np.asarray(res[ref_n]["curve"])
@@ -255,6 +349,12 @@ def main():
         with open(os.path.join(args.out, f"{name}.json"), "w") as fh:
             json.dump({str(k): v for k, v in data.items()}, fh)
         print(f"\n== {name} ({time.time() - t0:.0f} s)")
+        if name == "irradiation":
+            print(f"{'case':>24s} {'faces':>7s} {'bias':>11s} {'shape rms':>11s} "
+                  f"{'refl. rms':>11s} {'refl. max':>11s} {'refl. p2p':>11s}")
+            for row in summarise(name, data, args.levels):
+                print(f"{row[1]:>24s} {row[2]:7d} " + " ".join(f"{v:11.2e}" for v in row[3:]))
+            continue
         if name == "sphere":
             print(f"{'faces':>7s} {'proj.area bias':>15s} {'proj.area jitter':>17s} {'LD ratio bias':>14s} {'LD flux jitter':>15s}")
         else:

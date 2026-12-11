@@ -173,6 +173,8 @@ the problem:
   :doc:`synthetic_photometry`;
 - eclipses: "Occlusion and mesh resolution" in :doc:`binaries`.
 
+.. _flux-accuracy:
+
 Flux accuracy and out-of-eclipse normalisation
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
@@ -266,6 +268,14 @@ Shape errors of normalised light curves (48 phases, linear limb darkening
      - 1.2e-4 / 2.6e-4
      - 1.7e-5 / 4.2e-5
      - 3.0e-6 / 7.0e-6
+   * - Reflection effect, A + K Roche pair, heated / unheated flux (rms / max)
+     - 8.0e-5 / 2.0e-4
+     - 1.8e-5 / 4.6e-5
+     - 3.6e-6 / 9.3e-6
+   * - Same, with horizontal heat redistribution on the K star (rms / max)
+     - 5.8e-4 / 1.5e-3
+     - 5.7e-5 / 1.5e-4
+     - 6.9e-6 / 1.6e-5
 
 Errors fall by 4-5 per level (the square of the face size) except for sharp
 spot edges, which converge only once faces are much smaller than the spot
@@ -273,3 +283,14 @@ boundary. Use a smooth spot edge, or refine there. The filled Roche lobe is
 3-4 times worse than a detached star because of the cusp at the L1 point.
 The transit of a uniform disc agrees with the analytic overlap of two circles
 to 7e-6 at 20480 faces.
+
+The reflection rows are the error of the reflection signal alone: the heated
+light curve divided by the unheated one, so that the limb and eclipse errors
+above cancel. The pair is 10,000 K + 5,000 K, P = 0.55 d, i = 80°, with a
+26 ppt reflection hump (19 ppt with redistribution). Heating converges like
+the geometry: at 1280 faces the hump is right to 0.07% of its size, about
+0.02 mmag, the same as the difference from PHOEBE at that resolution
+(:doc:`irradiation`). Spheres and the wilson and horvat schemes give the same
+errors. Horizontal redistribution averages over 32 latitude bands, which a
+320-face mesh fills with only a few faces each: use 1280 faces or more, or
+fewer bands (``n_bands``), with it.
