@@ -328,65 +328,189 @@ Temperature changes
 ^^^^^^^^^^^^^^^^^^^
 
 By default pulsations move the surface only: areas, velocities and log g
-change, the Teff column does not. Give a mode a Teff law with ``teff=`` (and
-``teff_index=``, the Teff column, unless the mesh is a
-:class:`~spice.models.roche.RocheModel`). The relative change follows the
-mode's own pattern, standing or travelling. There are three ways to set it.
+change, the Teff column does not. Give a mode a Teff law with ``teff=``, and
+``teff_index=`` for the Teff column (a :class:`~spice.models.roche.RocheModel`
+knows its own). The relative change :math:`\delta T/T` follows the mode's own
+pattern, standing or travelling, and
+:func:`~spice.models.mesh_transform.evaluate_pulsations` multiplies the Teff
+column by :math:`1 + \delta T/T`. There are three ways to choose the law:
 
-**An assumed law.** ``teff="adiabatic"`` uses
-:func:`~spice.models.mesh_transform.adiabatic_teff`: at the photosphere
+.. list-table::
+   :header-rows: 1
+   :widths: 22 40 38
+
+   * - Mode
+     - How
+     - Use it for
+   * - Assumed law
+     - ``teff="adiabatic"``, or ``PulsationTeff(f_T=..., psi_T=...)``
+     - A physical prior, or published coupling values
+   * - Fitted from data
+     - The same parameters, or ``PulsationTeff(series=...)``, as free JAX values
+     - Light curves, colours or spectra that constrain the temperature
+   * - Your own law
+     - ``evaluate_pulsations(..., teff_law=f)``
+     - Prescriptions SPICE does not implement
+
+**Assumed laws.** ``teff="adiabatic"`` uses
+:func:`~spice.models.mesh_transform.adiabatic_teff`. At the photosphere
 :math:`\delta P/P \approx \delta g/g = -(2 + \sigma^2)\,\xi_r/R`, with
-:math:`\sigma^2 = \omega^2 R^3/GM`, and
-:math:`\delta T/T = \nabla_\mathrm{ad}\,\delta P/P`, so the star is hottest when
-smallest and Teff follows the displacement without lag. Real stars are
-non-adiabatic near the surface: for a chosen coupling use
-:class:`~spice.models.mesh_transform.PulsationTeff`,
+:math:`\sigma^2 = \omega^2 R^3/GM`, and an adiabatic change has
+:math:`\delta T/T = \nabla_\mathrm{ad}\,\delta P/P`. The star is therefore
+hottest when smallest, with no lag; ``nabla_ad`` defaults to 0.4. Real stars are
+non-adiabatic near the surface, so
+:class:`~spice.models.mesh_transform.PulsationTeff` takes a coupling and a lag:
 
 .. math::
 
-   \frac{\delta T}{T} = f_T\, a_r\!\left(t + \frac{\psi_T P}{2\pi}\right) Y + s(t)\, Y,
+   \frac{\delta T}{T} = f_T\, a_r\!\left(t + \frac{\psi_T P}{2\pi}\right) Y + s(t)\, Y .
 
-where :math:`a_r` is the mode's radial displacement series (in stellar radii),
-:math:`Y` its peak-normalised pattern, :math:`f_T` the coupling and
-:math:`\psi_T` the phase by which Teff leads the displacement (the usual
-non-adiabatic parametrisation, e.g. Dupret et al. 2003), and :math:`s` an
-optional free Fourier series of :math:`\delta T/T`.
+Here :math:`a_r` is the mode's radial displacement series (in stellar radii),
+:math:`Y` its pattern normalised to a peak of 1, :math:`f_T` the coupling and
+:math:`\psi_T` the phase (radians) by which Teff leads the displacement, the
+usual non-adiabatic parametrisation (e.g. Dupret et al. 2003). The lag shifts
+the whole displacement curve in time, harmonics included. :math:`s` is an
+optional free Fourier series of :math:`\delta T/T` in the convention of the
+displacement series, ``[[amplitude, phase], ...]``.
+
+A radial mode of a Cepheid-like giant with each kind of law:
 
 .. code-block:: python
 
-    from spice.models import PulsationTeff
+    import jax.numpy as jnp
+    from spice.models import IcosphereModel, PulsationTeff
+    from spice.models.mesh_transform import add_pulsation, evaluate_pulsations
 
-    cepheid = add_pulsation(star, 0, 0, 5.37, radial, teff_index=0,
-                            teff=PulsationTeff(f_T=-6.0, psi_T=0.4))
-    hot_phase = evaluate_pulsations(cepheid, 2.0)       # Teff column now pulsates
+    star = IcosphereModel.construct(1280, 40.0, 5.0, [5900.0], ["teff"])   # R = 40 R_sun, M = 5 M_sun
+    period = 5.37                                                           # days
+    radius_curve = jnp.array([[0.04, 0.0], [0.01, 0.6]])                    # a_r(t): 4% + first harmonic
 
-**Fitted from data.** The same parameters are differentiable: fit
-``f_T``/``psi_T`` (two numbers per mode, Teff tied to the displacement), or the
-free series ``PulsationTeff(series=[[amplitude, phase], ...])``, which lets the
-Teff curve take any shape, for instance a Cepheid whose temperature curve is
-more skewed than its radius curve. Both can be used together.
+    laws = {
+        "geometry only": None,
+        "adiabatic": "adiabatic",
+        "f_T = -4, psi_T = 0.6": PulsationTeff(f_T=-4.0, psi_T=0.6),
+        "free series": PulsationTeff(series=[[0.06, 2.6], [0.02, 4.0]]),
+    }
+    models = {name: add_pulsation(star, 0, 0, period, radius_curve, teff=law, teff_index=0)
+              for name, law in laws.items()}
+
+    snapshot = evaluate_pulsations(models["adiabatic"], 1.2)   # Teff column at t = 1.2 d
+
+.. image:: ../img/pulsation_teff_curves.png
+   :width: 800
+   :alt: Mean Teff and 5500 A light curve over one cycle for four Teff laws
+   :class: only-light
+
+.. image:: ../img/pulsation_teff_curves_dark.png
+   :width: 800
+   :alt: Mean Teff and 5500 A light curve over one cycle for four Teff laws
+   :class: only-dark
+
+The geometry alone gives 0.18 mag at 5500 Å. The temperature changes dominate:
+1.2 mag with the adiabatic law and 1.7 mag with the lagged coupling. The free series sets the Teff curve
+independently of the radius.
+
+**Fitted from data.** Every value in a :class:`~spice.models.mesh_transform.PulsationTeff`
+can be a JAX value, so gradients reach it through synthesis. Fit ``f_T`` and
+``psi_T`` (two numbers per mode, with Teff tied to the displacement), or the free
+series, which lets the Teff curve take any shape. Both can be used together.
+Here the coupling and lag are recovered from a 12-point light curve:
+
+.. code-block:: python
+
+    import jax
+    import numpy as np
+    from scipy.optimize import minimize
+    from spice.models.mesh_view import get_mesh_view
+    from spice.spectrum import Blackbody, simulate_observed_flux
+
+    bb, los = Blackbody(), jnp.array([0.0, 0.0, -1.0])
+    log_wl = jnp.log10(jnp.array([5500.0]))
+    obs_phases = jnp.linspace(0, 1, 12, endpoint=False)
+
+    def light_curve(f_T, psi_T):
+        model = add_pulsation(star, 0, 0, period, radius_curve, teff_index=0,
+                              teff=PulsationTeff(f_T=f_T, psi_T=psi_T))
+        def flux(t):
+            mesh = get_mesh_view(evaluate_pulsations(model, t), los)
+            return simulate_observed_flux(bb.intensity, mesh, log_wl, disable_doppler_shift=True)[0, 0]
+        f = jax.vmap(flux)(obs_phases * period)
+        return -2.5 * jnp.log10(f / jnp.mean(f))
+
+    data = light_curve(-4.0, 0.6)                                # synthetic "observations"
+    loss = lambda p: jnp.sum((light_curve(p[0], p[1]) - data) ** 2)
+    value_and_grad = jax.jit(jax.value_and_grad(loss))
+
+    fit = minimize(lambda p: [np.asarray(x, float) for x in value_and_grad(jnp.asarray(p))],
+                   x0=np.array([-1.0, 0.0]), jac=True, method="L-BFGS-B")
+    fit.x                                                        # array([-4.0, 0.6])
+
+Starting from ``f_T = -1, psi_T = 0``, L-BFGS reaches ``(-4.0000, 0.6000)`` in 8
+iterations (24 s on a laptop CPU at 1280 faces). Replace ``data`` by observed
+magnitudes and add a zero point to fit real stars; for a free series pass
+``PulsationTeff(series=coefficients)`` with ``coefficients`` the fitted array.
 
 **Your own law.** ``evaluate_pulsations(mesh, t, teff_law=f)`` replaces the
-modes' laws with ``f(mesh, t, state)``, which returns
-:math:`\delta T/T` per element (or one value). ``mesh`` is the displaced mesh
-(areas, log g and velocities at ``t``); ``state``
+modes' laws with ``f(mesh, t, state)``. It returns :math:`\delta T/T` per element
+(or one value for all). ``mesh`` is the displaced mesh (areas, log g and
+velocities at ``t``), and ``state``
 (:class:`~spice.models.mesh_transform.PulsationTeffState`) holds each mode's
-:math:`\xi_r/R` and the modes' own result ``state.default``, to modify or
-extend. Written in JAX, it compiles and differentiates like the built-in laws:
+:math:`\xi_r/R` (``state.xi_r``, one row per mode slot) and the modes' own result
+(``state.default``), so a law can modify the built-in one or start afresh:
 
 .. code-block:: python
 
-    # Teff from the local area change (a constant-flux toy law)
-    law = lambda mesh, t, state: -0.25 * (mesh.areas / mesh.base_areas - 1.0)
-    pulsating = evaluate_pulsations(star_with_modes, t, teff_law=law, teff_index=0)
+    plain = add_pulsation(star, 0, 0, period, radius_curve, teff_index=0)   # no law of its own
 
-The Teff column is multiplied by :math:`1 + \delta T/T`. Each evaluation
-replaces the previous factor instead of compounding it, and
-``reset_pulsations`` restores the original Teff. On a gravity-darkened
+    # Teff from the local area change (a constant-flux toy law)
+    area_law = lambda mesh, t, state: -0.25 * (mesh.areas / mesh.base_areas - 1.0)
+    toy = evaluate_pulsations(plain, 1.2, teff_law=area_law)
+
+    # the built-in coupling, saturating at +-20%
+    capped = lambda mesh, t, state: 0.2 * jnp.tanh(state.default / 0.2)
+    lagged = add_pulsation(star, 0, 0, period, radius_curve, teff_index=0,
+                           teff=PulsationTeff(f_T=-4.0, psi_T=0.6))
+    soft = evaluate_pulsations(lagged, 1.2, teff_law=capped)
+
+Write the law with ``jax.numpy`` and it compiles and differentiates like the
+built-in ones, including any parameters it closes over.
+
+**Bookkeeping.** Each evaluation replaces the previous factor instead of
+compounding it, so evaluating at a new time is always correct, and
+``reset_pulsations`` restores the original Teff. Spots and other Teff edits
+made after an evaluation are kept by the next one. On a gravity-darkened
 :class:`~spice.models.roche.RocheModel` the factor multiplies the darkened Teff
 and survives re-darkening and :func:`~spice.models.irradiation.run_heating`, so
-irradiation heats the pulsating surface. Evaluate the pulsations first, then
-heat: the binary orbit functions do not advance pulsations.
+irradiation heats the pulsating surface:
+
+.. code-block:: python
+
+    from spice.models import RocheModel, run_heating
+    from spice.models.mesh_transform import transform
+    from spice.models.mesh_view import get_mesh_view
+
+    los = jnp.array([0.0, 0.0, -1.0])
+    primary = RocheModel.construct(1280, 1.2, 1.5, 1.0, [6000.0], ["teff"],
+                                   separation=5.0, teff_index=0)    # companion along +x
+    primary = add_pulsation(primary, 0, 0, 0.4, jnp.array([[0.02, 0.0]]),
+                            teff=PulsationTeff(f_T=-3.0))     # Teff column known: no teff_index
+    companion = transform(IcosphereModel.construct(1280, 0.8, 1.0, [9000.0], ["teff"]),
+                          jnp.array([5.0, 0.0, 0.0]))
+
+    hot_phase = get_mesh_view(evaluate_pulsations(primary, 0.2), los)
+    heated, _ = run_heating(hot_phase, get_mesh_view(companion, los),
+                            teff_index2=0, albedo1=0.5, albedo2=0.5)
+
+Evaluate the pulsations first, then heat. The binary orbit functions do not
+advance pulsations, so for a pulsating binary evaluate each epoch's
+pulsations on the orbit's bodies and heat them with
+:func:`~spice.models.irradiation.run_heating`.
+
+**JAX.** Everything above works under ``jax.jit``, ``jax.vmap`` and ``jax.grad``,
+including ``add_pulsation`` with a Teff law inside a compiled function (the
+fitting pattern), Roche stars, custom laws, and derivatives with respect to the
+law's parameters and to time. Without a Teff law, pulsations behave exactly as
+before.
 
 Tilted Pulsation Axis
 ^^^^^^^^^^^^^^^^^^^^^

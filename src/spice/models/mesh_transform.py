@@ -650,8 +650,8 @@ def _set_teff_index(m: MeshModel, teff_index) -> MeshModel:
     if is_roche(m):
         try:
             roche_index = int(m.roche_parameters[7])
-        except Exception:
-            roche_index = -1
+        except Exception:                      # traced (under jit): keep the array value
+            return m._replace(pulsation_teff_index=m.roche_parameters[7])
         if roche_index >= 0:
             return m._replace(pulsation_teff_index=roche_index)
     raise ValueError("pass teff_index (the Teff column of the mesh parameters) "
@@ -661,28 +661,29 @@ def _set_teff_index(m: MeshModel, teff_index) -> MeshModel:
 def _set_pulsation_teff(m: MeshModel, harmonic_ind, spec: Optional[PulsationTeff]) -> MeshModel:
     """Store one mode's Teff law (``None`` clears it)."""
     n_modes = m.pulsation_periods.shape[0]
+    n_terms = m.fourier_series_parameters.shape[2]     # static (max_fourier_order may be traced)
     dtype = m.parameters.dtype
     coupling = m.pulsation_teff_coupling
     series = m.pulsation_teff_series
     if coupling is None:
         coupling = jnp.zeros((n_modes, 2), dtype=dtype)
     if series is None:
-        series = jnp.zeros((n_modes, m.max_fourier_order, 2), dtype=dtype)
+        series = jnp.zeros((n_modes, n_terms, 2), dtype=dtype)
     if spec is None:
         f_T = psi_T = 0.0
-        terms = jnp.zeros((m.max_fourier_order, 2), dtype=dtype)
+        terms = jnp.zeros((n_terms, 2), dtype=dtype)
     else:
         f_T, psi_T = spec.f_T, spec.psi_T
         if spec.series is None:
-            terms = jnp.zeros((m.max_fourier_order, 2), dtype=dtype)
+            terms = jnp.zeros((n_terms, 2), dtype=dtype)
         else:
             terms = jnp.atleast_2d(jnp.asarray(spec.series, dtype=dtype))
             if terms.ndim != 2 or terms.shape[1] != 2:
                 raise ValueError("PulsationTeff.series must have shape (n_terms, 2).")
-            if terms.shape[0] > m.max_fourier_order:
+            if terms.shape[0] > n_terms:
                 raise ValueError(f"PulsationTeff.series has {terms.shape[0]} terms; this mesh "
-                                 f"holds {m.max_fourier_order} (max_fourier_order).")
-            terms = jnp.pad(terms, ((0, m.max_fourier_order - terms.shape[0]), (0, 0)))
+                                 f"holds {n_terms} (max_fourier_order).")
+            terms = jnp.pad(terms, ((0, n_terms - terms.shape[0]), (0, 0)))
     coupling = coupling.at[harmonic_ind].set(jnp.stack([jnp.asarray(f_T, dtype), jnp.asarray(psi_T, dtype)]))
     series = series.at[harmonic_ind].set(terms)
     return m._replace(pulsation_teff_coupling=coupling, pulsation_teff_series=series)
@@ -867,7 +868,8 @@ def add_pulsation(m: MeshModel, m_order: Float, l_degree: Float,
     sense = _travelling_sense(travelling, m_order)
 
     # n_terms is along axis 1 of the (3, n_terms, 2) array
-    total_pad_len = int(m.max_fourier_order - fourier_series_parameters.shape[1])
+    # the mesh's slot count is a static shape (m.max_fourier_order may be traced under jit)
+    total_pad_len = int(m.fourier_series_parameters.shape[2] - fourier_series_parameters.shape[1])
     m = _add_pulsation(m, jnp.array([m_order, l_degree]), period, fourier_series_parameters,
                        total_pad_len,
                        pulsation_axes, pulsation_angles)
@@ -989,7 +991,7 @@ def add_pulsations(m: MeshModel, m_orders: Float[Array, "n_pulsations"], l_degre
     harmonic_indices = m_orders + m.max_pulsation_mode * l_degrees
 
     # n_terms is along axis 2 of the (n_pulsations, 3, n_terms, 2) array
-    total_pad_len = int(m.max_fourier_order -
+    total_pad_len = int(m.fourier_series_parameters.shape[2] -
                         fourier_series_parameters.shape[2])
 
     if travelling is None or isinstance(travelling, str):

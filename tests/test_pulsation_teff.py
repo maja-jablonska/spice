@@ -213,3 +213,52 @@ def test_gradients_wrt_law_parameters(star):
         fd = (mean_teff(*xp) - mean_teff(*xm)) / (2 * h)
         assert float(grads[k]) == pytest.approx(float(fd), rel=1e-5, abs=1e-6)
         assert np.isfinite(float(grads[k]))
+
+
+# -- JAX transformations ----------------------------------------------------------------
+
+def test_jit_and_vmap_of_evaluation(star):
+    m = add_pulsation(star, 0, 2, P, AMP, teff=PulsationTeff(f_T=-3.0, psi_T=0.3, series=[[0.01, 0.2]]),
+                      teff_index=0)
+    eager = np.stack([teff(evaluate_pulsations(m, t)) for t in (0.0, 0.3)])
+    jitted = jax.jit(lambda t: evaluate_pulsations(m, t).parameters[:, 0])
+    np.testing.assert_allclose(np.asarray(jitted(0.3)), eager[1], rtol=1e-12)
+    batched = jax.vmap(lambda t: evaluate_pulsations(m, t).parameters[:, 0])(jnp.array([0.0, 0.3]))
+    np.testing.assert_allclose(np.asarray(batched), eager, rtol=1e-12)
+    mapped = jax.lax.map(lambda t: evaluate_pulsations(m, t).parameters[:, 0], jnp.array([0.0, 0.3]))
+    np.testing.assert_allclose(np.asarray(mapped), eager, rtol=1e-12)
+
+
+@pytest.mark.parametrize("law", ["adiabatic", "coupling", "custom"])
+def test_jit_of_whole_setup_matches_eager(star, law):
+    """add_pulsation inside jit too (the fitting pattern), for each kind of law."""
+    custom = lambda mesh, t, st: -0.25 * (mesh.areas / mesh.base_areas - 1.0) + st.default
+
+    def run(f_T, t):
+        spec = {"adiabatic": "adiabatic", "coupling": PulsationTeff(f_T=f_T, psi_T=0.4),
+                "custom": PulsationTeff(f_T=f_T)}[law]
+        m = add_pulsation(star, 0, 2, P, AMP, teff=spec, teff_index=0)
+        e = evaluate_pulsations(m, t, teff_law=custom if law == "custom" else None)
+        return e.parameters[:, 0]
+
+    np.testing.assert_allclose(np.asarray(jax.jit(run)(-3.0, 0.2)), np.asarray(run(-3.0, 0.2)), rtol=1e-12)
+    g = jax.jit(jax.grad(lambda f, t: jnp.sum(run(f, t) ** 2)))(-3.0, 0.2)
+    assert np.isfinite(float(g))
+
+
+def test_roche_under_jit(roche):
+    def run(f_T, t):
+        m = add_pulsation(roche, 0, 0, P, AMP, teff=PulsationTeff(f_T=f_T))
+        return evaluate_pulsations(m, t).parameters[:, 0]
+
+    np.testing.assert_allclose(np.asarray(jax.jit(run)(-3.0, 0.2)), np.asarray(run(-3.0, 0.2)), rtol=1e-12)
+    grad = jax.jit(jax.grad(lambda f: jnp.mean(run(f, 0.2))))(-3.0)
+    fd = (jnp.mean(run(-3.0 + 1e-6, 0.2)) - jnp.mean(run(-3.0 - 1e-6, 0.2))) / 2e-6
+    assert float(grad) == pytest.approx(float(fd), rel=1e-5)
+
+
+def test_grad_wrt_time(star):
+    m = add_pulsation(star, 0, 0, P, AMP, teff=PulsationTeff(f_T=-3.0), teff_index=0)
+    g = jax.grad(lambda t: evaluate_pulsations(m, t).parameters[0, 0])(0.3)
+    expected = T0 * -3.0 * -A * 2 * np.pi / P * np.sin(2 * np.pi * 0.3 / P)
+    assert float(g) == pytest.approx(expected, rel=1e-6)
