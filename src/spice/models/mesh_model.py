@@ -103,8 +103,11 @@ MeshModelNamedTuple = namedtuple("MeshModel",
                                   "pulsation_axes", "pulsation_angles", "override_log_g",
                                   "pulsation_travelling",
                                   "roche_parameters", "body_frame", "roche_shape",
-                                  "area_correction", "base_teff"],
-                                 defaults=(False, None, None, None, None, 1.0, None))
+                                  "area_correction", "base_teff",
+                                  "pulsation_teff_coupling", "pulsation_teff_series",
+                                  "pulsation_teff_index", "teff_pulsation_factor"],
+                                 defaults=(False, None, None, None, None, 1.0, None,
+                                           None, None, None, None))
 
 
 class MeshModel(Model, MeshModelNamedTuple):
@@ -215,6 +218,17 @@ class MeshModel(Model, MeshModelNamedTuple):
     # changes; None when there is no darkening to apply (override_teff, or no
     # Teff column). See spice.models.roche.
     base_teff: Optional[Float[Array, "n_mesh_elements"]]
+
+    # Pulsation-induced Teff changes (None until a mode is given a Teff law; see
+    # add_pulsation(teff=...) and evaluate_pulsations(teff_law=...)).
+    # pulsation_teff_coupling[k] = [f_T, psi_T]: dT/T = f_T * xi_r / R, lagged by psi_T;
+    # pulsation_teff_series[k] = free Fourier series of dT/T, [amplitude, phase] pairs;
+    # pulsation_teff_index is the Teff column; teff_pulsation_factor = 1 + dT/T per
+    # element, as currently applied to that column (divided out before the next one).
+    pulsation_teff_coupling: Optional[Float[Array, "n_puls_orders 2"]]
+    pulsation_teff_series: Optional[Float[Array, "n_puls_orders n_fourier_orders 2"]]
+    pulsation_teff_index: Optional[int]
+    teff_pulsation_factor: Optional[Float[Array, "n_mesh_elements"]]
 
     @property
     def areas(self) -> Float[Array, "n_mesh_elements"]:

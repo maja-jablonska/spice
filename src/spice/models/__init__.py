@@ -18,6 +18,10 @@ _lazy_imports = {
     "eggleton_roche_lobe_radius": ".roche",
     "MeshModel": ".mesh_model",
     "correct_area_excess": ".mesh_model",
+    # mesh_transform.py
+    "PulsationTeff": ".mesh_transform",
+    "PulsationTeffState": ".mesh_transform",
+    "adiabatic_teff": ".mesh_transform",
     # spots.py
     "add_spot": ".spots",
     "add_spots": ".spots",

@@ -1,6 +1,6 @@
 from functools import partial
 from importlib import import_module
-from typing import List, Optional, Union
+from typing import Any, Callable, List, NamedTuple, Optional, Union
 import warnings
 
 import jax
@@ -10,7 +10,8 @@ import numpy as np
 
 from .mesh_generation import face_center
 from .mesh_model import MeshModel, _default_rotation_axis
-from .roche import edits_base_teff
+from .roche import edits_base_teff, is_roche, _darken, _teff_mask
+from spice.constants import G_SI, SOLAR_MASS_KG, SOLAR_RAD_M
 try:
     from spice.models.phoebe_model import PhoebeModel
 except Exception:
@@ -552,6 +553,210 @@ def _validate_unique_modes(m_orders, l_degrees) -> None:
             "into one mode (e.g. extra Fourier terms) or use distinct (l, m).")
 
 
+# ---------------------------------------------------------------------------
+# Pulsation-induced Teff changes
+# ---------------------------------------------------------------------------
+
+class PulsationTeff(NamedTuple):
+    """How one pulsation mode changes the effective temperature.
+
+    The relative change follows the mode's own pattern (the radial basis
+    ``Y_l^m``, peak 1, standing or travelling like the displacement)::
+
+        dT/T = f_T * a_r(t + psi_T P / 2 pi) * Y  +  s(t) * Y
+
+    ``a_r`` is the mode's radial displacement series (in stellar radii), so the
+    first term is the usual non-adiabatic parametrisation dT/T = f_T xi_r / R with
+    the Teff curve leading the displacement by the phase ``psi_T`` (radians, i.e.
+    the whole displacement curve shifted in time, harmonics included). ``s`` is a
+    free Fourier series of dT/T, ``[[amplitude, phase], ...]`` in the convention of
+    the displacement series, independent of the displacement. Either part may be
+    left out; all values may be JAX values and fitted.
+
+    Attributes:
+        f_T: Teff-displacement coupling (|f_T| of a few to tens for real stars;
+            negative when the star is hottest when smallest).
+        psi_T: Phase lag of Teff on the displacement, radians.
+        series: Free dT/T Fourier series, shape ``(n_terms, 2)``, or ``None``.
+    """
+    f_T: Any = 0.0
+    psi_T: Any = 0.0
+    series: Any = None
+
+
+class PulsationTeffState(NamedTuple):
+    """What a custom ``teff_law`` (see :func:`evaluate_pulsations`) receives.
+
+    Attributes:
+        t: Time of the evaluation, days.
+        xi_r: Radial displacement over the stellar radius of each mode at each
+            element, shape ``(n_modes, n_elements)`` (zero for unused slots).
+        default: dT/T per element from the modes' own laws
+            (:class:`PulsationTeff`), zero where none was given.
+    """
+    t: Any
+    xi_r: Any
+    default: Any
+
+
+def adiabatic_teff(period, mass, radius, nabla_ad: float = 0.4) -> PulsationTeff:
+    """The adiabatic, quasi-static estimate of a mode's Teff change.
+
+    At the photosphere ``dP/P ~ dg/g = -(2 + sigma^2) xi_r / R`` with
+    ``sigma^2 = omega^2 R^3 / (G M)`` the dimensionless frequency, and an
+    adiabatic perturbation gives ``dT/T = nabla_ad dP/P``, so
+    ``f_T = -nabla_ad (2 + sigma^2)`` and no phase lag. Real stars are
+    non-adiabatic near the surface (Cepheids lag by a large fraction of a cycle):
+    treat this as a starting point, and fit ``f_T``/``psi_T`` (:class:`PulsationTeff`)
+    where data allow.
+
+    Args:
+        period: Pulsation period, days.
+        mass: Stellar mass, M_sun.
+        radius: Stellar radius, R_sun.
+        nabla_ad: Adiabatic temperature gradient (0.4 for an ideal monatomic gas;
+            lower in ionisation zones).
+    """
+    omega = 2.0 * jnp.pi / (jnp.asarray(period) * 86400.0)
+    sigma2 = omega ** 2 * (jnp.asarray(radius) * SOLAR_RAD_M) ** 3 / (G_SI * jnp.asarray(mass) * SOLAR_MASS_KG)
+    return PulsationTeff(f_T=-nabla_ad * (2.0 + sigma2), psi_T=0.0)
+
+
+def _resolve_teff_spec(m: MeshModel, spec, period) -> Optional[PulsationTeff]:
+    if spec is None:
+        return None
+    if isinstance(spec, str):
+        if spec == "adiabatic":
+            return adiabatic_teff(period, m.mass, m.radius)
+        raise ValueError(f"unknown Teff law {spec!r}: use 'adiabatic', a PulsationTeff, or None.")
+    if isinstance(spec, PulsationTeff):
+        return spec
+    raise TypeError("teff must be None, 'adiabatic' or a PulsationTeff "
+                    "(use evaluate_pulsations(teff_law=...) for a custom law).")
+
+
+def _set_teff_index(m: MeshModel, teff_index) -> MeshModel:
+    if teff_index is not None:
+        if is_roche(m) and getattr(m, "base_teff", None) is not None:
+            try:
+                roche_index = int(m.roche_parameters[7])
+            except Exception:
+                roche_index = None
+            if roche_index is not None and roche_index != int(teff_index):
+                raise ValueError(f"teff_index {teff_index} is not this RocheModel's Teff column ({roche_index}).")
+        return m._replace(pulsation_teff_index=int(teff_index))
+    if getattr(m, "pulsation_teff_index", None) is not None:
+        return m
+    if is_roche(m):
+        try:
+            roche_index = int(m.roche_parameters[7])
+        except Exception:                      # traced (under jit): keep the array value
+            return m._replace(pulsation_teff_index=m.roche_parameters[7])
+        if roche_index >= 0:
+            return m._replace(pulsation_teff_index=roche_index)
+    raise ValueError("pass teff_index (the Teff column of the mesh parameters) "
+                     "to give a pulsation mode a Teff law.")
+
+
+def _set_pulsation_teff(m: MeshModel, harmonic_ind, spec: Optional[PulsationTeff]) -> MeshModel:
+    """Store one mode's Teff law (``None`` clears it)."""
+    n_modes = m.pulsation_periods.shape[0]
+    n_terms = m.fourier_series_parameters.shape[2]     # static (max_fourier_order may be traced)
+    dtype = m.parameters.dtype
+    coupling = m.pulsation_teff_coupling
+    series = m.pulsation_teff_series
+    if coupling is None:
+        coupling = jnp.zeros((n_modes, 2), dtype=dtype)
+    if series is None:
+        series = jnp.zeros((n_modes, n_terms, 2), dtype=dtype)
+    if spec is None:
+        f_T = psi_T = 0.0
+        terms = jnp.zeros((n_terms, 2), dtype=dtype)
+    else:
+        f_T, psi_T = spec.f_T, spec.psi_T
+        if spec.series is None:
+            terms = jnp.zeros((n_terms, 2), dtype=dtype)
+        else:
+            terms = jnp.atleast_2d(jnp.asarray(spec.series, dtype=dtype))
+            if terms.ndim != 2 or terms.shape[1] != 2:
+                raise ValueError("PulsationTeff.series must have shape (n_terms, 2).")
+            if terms.shape[0] > n_terms:
+                raise ValueError(f"PulsationTeff.series has {terms.shape[0]} terms; this mesh "
+                                 f"holds {n_terms} (max_fourier_order).")
+            terms = jnp.pad(terms, ((0, n_terms - terms.shape[0]), (0, 0)))
+    coupling = coupling.at[harmonic_ind].set(jnp.stack([jnp.asarray(f_T, dtype), jnp.asarray(psi_T, dtype)]))
+    series = series.at[harmonic_ind].set(terms)
+    return m._replace(pulsation_teff_coupling=coupling, pulsation_teff_series=series)
+
+
+def _radial_patterns(m: MeshModel):
+    """Peak-normalised radial basis of every mode at the element centres: (re, im), each (n_modes, n_faces)."""
+    sense = _pulsation_travelling(m)
+
+    def one(harmonic_parameters, axis, angle, s):
+        angle = jnp.asarray(angle).reshape(-1)[0]
+        cY, _, _ = vector_spherical_harmonic_bases_complex(
+            harmonic_parameters[0], harmonic_parameters[1], m.d_centers, axis, angle,
+            frame_axis=m.rotation_axis)
+        norm = jnp.where(s != 0., jnp.max(jnp.abs(cY)), jnp.max(jnp.abs(cY.real))) + 1e-8
+        return cY.real / norm, cY.imag / norm
+
+    re, im = jax.vmap(one)(m.spherical_harmonics_parameters, m.pulsation_axes, m.pulsation_angles, sense)
+    return jnp.nan_to_num(re), jnp.nan_to_num(im)
+
+
+def _series_at(periods, params, t):
+    """Fourier series (n, n_terms, 2) at time(s) t (scalar or (n,)); NaN-period slots give 0."""
+    t = jnp.broadcast_to(jnp.asarray(t, dtype=params.dtype), periods.shape)
+    vals = jax.vmap(lambda P, p, tt: evaluate_many_fouriers_for_value(
+        P[None], p[None, :, 0], p[None, :, 1], tt)[0])(periods, params, t)
+    return jnp.nan_to_num(vals)
+
+
+@jax.jit
+def _pulsation_teff_terms(m: MeshModel, t):
+    """Per-mode radial displacement (xi_r / R) and the modes' own dT/T, at the element centres."""
+    periods = m.pulsation_periods
+    sense = _pulsation_travelling(m)[:, None]
+    re, im = _radial_patterns(m)
+    radial = jnp.nan_to_num(m.fourier_series_parameters[:, 0])            # (n_modes, n_terms, 2)
+    quad = _quadrature_parameters(radial)
+    a, b = _series_at(periods, radial, t), _series_at(periods, quad, t)
+    xi_r = re * a[:, None] + sense * im * b[:, None]
+    if m.pulsation_teff_coupling is None:
+        return xi_r, jnp.zeros(m.d_centers.shape[0], dtype=m.parameters.dtype)
+    f_T, psi_T = m.pulsation_teff_coupling[:, 0], m.pulsation_teff_coupling[:, 1]
+    t_lag = t + jnp.nan_to_num(psi_T * periods / (2.0 * jnp.pi))
+    series = m.pulsation_teff_series
+    A = f_T * _series_at(periods, radial, t_lag) + _series_at(periods, series, t)
+    B = f_T * _series_at(periods, quad, t_lag) + _series_at(periods, _quadrature_parameters(series), t)
+    dT = jnp.sum(re * A[:, None] + sense * im * B[:, None], axis=0)
+    return xi_r, dT
+
+
+def _apply_teff_factor(m: MeshModel, factor) -> MeshModel:
+    """Make ``factor`` (1 + dT/T per element) the pulsation factor on the Teff column."""
+    old = m.teff_pulsation_factor
+    m = m._replace(teff_pulsation_factor=factor)
+    if is_roche(m) and getattr(m, "base_teff", None) is not None:
+        return _darken(m)                      # base * darkening * factor
+    index = m.pulsation_teff_index
+    if index is None:
+        raise ValueError("this mesh has no pulsation Teff column: pass teff_index.")
+    ratio = factor if old is None else factor / old
+    mask = jnp.arange(m.parameters.shape[1]) == index
+    return m._replace(parameters=jnp.where(mask[None, :], m.parameters * ratio[:, None], m.parameters))
+
+
+def _evaluate_pulsation_teff(m: MeshModel, t, teff_law: Optional[Callable]) -> MeshModel:
+    xi_r, default = _pulsation_teff_terms(m, t)
+    dT = default
+    if teff_law is not None:
+        dT = jnp.broadcast_to(jnp.asarray(teff_law(m, t, PulsationTeffState(t, xi_r, default)),
+                                          dtype=m.parameters.dtype), default.shape)
+    return _apply_teff_factor(m, 1.0 + dT)
+
+
 _TRAVELLING_SENSE = {None: 0., "standing": 0., "prograde": -1., "retrograde": 1.}
 
 
@@ -579,7 +784,8 @@ def _set_travelling(m: MeshModel, harmonic_indices, senses) -> MeshModel:
 def add_pulsation(m: MeshModel, m_order: Float, l_degree: Float,
                   period: Float, fourier_series_parameters: Float[Array, "3 n_terms 2"],
                   pulsation_axes: Float[Array, "3"] = None, pulsation_angles: Float = None,
-                  travelling: Optional[str] = None) -> MeshModel:
+                  travelling: Optional[str] = None, teff=None,
+                  teff_index: Optional[int] = None) -> MeshModel:
     """
     Adds pulsation effects to a mesh model using vector spherical harmonics.
 
@@ -613,6 +819,16 @@ def add_pulsation(m: MeshModel, m_order: Float, l_degree: Float,
             ``Re[Y_l^m e^{-i s w t}]`` per Fourier harmonic: its pattern keeps a
             constant shape and amplitude (the peak displacement) and moves at
             ``w / m`` in longitude about the (tilted) mode axis. Requires ``m > 0``.
+        teff: How the mode changes Teff (applied by :func:`evaluate_pulsations`):
+            ``None`` (default, geometry only), ``"adiabatic"``
+            (:func:`adiabatic_teff` for this period, mass and radius), or a
+            :class:`PulsationTeff` with a coupling ``f_T`` and lag ``psi_T`` to the
+            radial displacement and/or a free dT/T Fourier series; its values may
+            be fitted. For a law outside these, see ``teff_law`` in
+            :func:`evaluate_pulsations`.
+        teff_index (int, optional): The Teff column of ``parameters``; needed with
+            ``teff`` unless the mesh is a :class:`~spice.models.roche.RocheModel`
+            with a Teff column or already has one set.
 
     Note:
         ``m`` must satisfy ``0 <= m <= l <= 10``. Standing m != 0 modes have fixed
@@ -652,11 +868,18 @@ def add_pulsation(m: MeshModel, m_order: Float, l_degree: Float,
     sense = _travelling_sense(travelling, m_order)
 
     # n_terms is along axis 1 of the (3, n_terms, 2) array
-    total_pad_len = int(m.max_fourier_order - fourier_series_parameters.shape[1])
+    # the mesh's slot count is a static shape (m.max_fourier_order may be traced under jit)
+    total_pad_len = int(m.fourier_series_parameters.shape[2] - fourier_series_parameters.shape[1])
     m = _add_pulsation(m, jnp.array([m_order, l_degree]), period, fourier_series_parameters,
                        total_pad_len,
                        pulsation_axes, pulsation_angles)
-    return _set_travelling(m, harmonic_ind, sense)
+    m = _set_travelling(m, harmonic_ind, sense)
+    spec = _resolve_teff_spec(m, teff, period)
+    if spec is not None or teff_index is not None:
+        m = _set_teff_index(m, teff_index)
+    if spec is not None or m.pulsation_teff_coupling is not None:
+        m = _set_pulsation_teff(m, harmonic_ind, spec)
+    return m
 
 
 @partial(jax.jit, static_argnums=(4,))
@@ -698,7 +921,7 @@ def add_pulsations(m: MeshModel, m_orders: Float[Array, "n_pulsations"], l_degre
                    fourier_series_parameters: Float[Array, "n_pulsations 3 n_terms 2"],
                    pulsation_axes: Float[Array, "n_pulsations 3"] = None,
                    pulsation_angles: Float[Array, "n_pulsations"] = None,
-                   travelling=None) -> MeshModel:
+                   travelling=None, teff=None, teff_index: Optional[int] = None) -> MeshModel:
     """
     Adds multiple pulsation effects to a mesh model using vector spherical harmonics.
 
@@ -723,6 +946,10 @@ def add_pulsations(m: MeshModel, m_orders: Float[Array, "n_pulsations"], l_degre
         travelling: ``None`` (all standing), one of ``"prograde"`` / ``"retrograde"``
             for all modes, or a sequence with one entry (or ``None``) per mode. See
             :func:`add_pulsation`.
+        teff: Teff law for all modes (``None``, ``"adiabatic"`` or a
+            :class:`PulsationTeff`), or a sequence with one entry per mode. See
+            :func:`add_pulsation`.
+        teff_index (int, optional): The Teff column; see :func:`add_pulsation`.
 
     Returns:
         MeshModel: The mesh model with updated pulsation parameters.
@@ -764,7 +991,7 @@ def add_pulsations(m: MeshModel, m_orders: Float[Array, "n_pulsations"], l_degre
     harmonic_indices = m_orders + m.max_pulsation_mode * l_degrees
 
     # n_terms is along axis 2 of the (n_pulsations, 3, n_terms, 2) array
-    total_pad_len = int(m.max_fourier_order -
+    total_pad_len = int(m.fourier_series_parameters.shape[2] -
                         fourier_series_parameters.shape[2])
 
     if travelling is None or isinstance(travelling, str):
@@ -776,11 +1003,27 @@ def add_pulsations(m: MeshModel, m_orders: Float[Array, "n_pulsations"], l_degre
     m = _add_pulsations(m, periods,
                         fourier_series_parameters, harmonic_indices, total_pad_len,
                         pulsation_axes, pulsation_angles)
-    return _set_travelling(m, harmonic_indices.astype(int), senses)
+    m = _set_travelling(m, harmonic_indices.astype(int), senses)
+
+    if teff is None or isinstance(teff, (str, PulsationTeff)):
+        teff = [teff] * len(m_orders)
+    if len(teff) != len(m_orders):
+        raise ValueError("teff must have one entry per pulsation.")
+    specs = [_resolve_teff_spec(m, spec, periods[k]) for k, spec in enumerate(teff)]
+    if any(spec is not None for spec in specs) or teff_index is not None:
+        m = _set_teff_index(m, teff_index)
+    if any(spec is not None for spec in specs) or m.pulsation_teff_coupling is not None:
+        for k, spec in enumerate(specs):
+            m = _set_pulsation_teff(m, harmonic_indices[k].astype(int), spec)
+    return m
 
 
 @jax.jit
 def _reset_pulsations(m: MeshModel) -> MeshModel:
+    if m.teff_pulsation_factor is not None:
+        m = _apply_teff_factor(m, jnp.ones_like(m.teff_pulsation_factor))
+    m = m._replace(pulsation_teff_coupling=None, pulsation_teff_series=None,
+                   teff_pulsation_factor=None)
     reset = m._replace(
         vertices_pulsation_offsets=jnp.zeros_like(
             m.vertices_pulsation_offsets),
@@ -803,7 +1046,8 @@ def reset_pulsations(m: MeshModel) -> MeshModel:
     Resets the pulsation parameters of a mesh model to non-pulsating model values.
 
     This function resets the pulsation-related offsets and parameters of the mesh model to their default
-    state, effectively removing any pulsation effects previously added. It checks if the mesh model is an
+    state, effectively removing any pulsation effects previously added, including the Teff
+    change of :func:`evaluate_pulsations` (the Teff column returns to its un-pulsated value). It checks if the mesh model is an
     instance of PhoebeModel and raises an error if so, as PHOEBE models are considered read-only within SPICE
     and their pulsation parameters cannot be reset.
 
@@ -1008,7 +1252,8 @@ def calculate_numerical_pulsation_velocity(m: MeshModel, t: float, dt: float = 1
     return mags_t.reshape(n_modes, 3), vel_mags.reshape(n_modes, 3)
 
 
-def evaluate_pulsations(m: MeshModel, t: float, use_numerical_derivative: bool = False, dt: float = 1e-6):
+def evaluate_pulsations(m: MeshModel, t: float, use_numerical_derivative: bool = False, dt: float = 1e-6,
+                        teff_law: Optional[Callable] = None, teff_index: Optional[int] = None):
     """
     Evaluates and updates the mesh model with pulsation effects at a specific time.
 
@@ -1022,6 +1267,22 @@ def evaluate_pulsations(m: MeshModel, t: float, use_numerical_derivative: bool =
             Defaults to False (use analytical derivative).
         dt (float, optional): Time step for numerical differentiation when use_numerical_derivative is True.
             Defaults to 1e-6 days.
+        teff_law (callable, optional): A custom Teff law replacing the modes' own
+            (:class:`PulsationTeff`, set with ``add_pulsation(teff=...)``):
+            ``teff_law(mesh, t, state) -> dT/T`` per element (or a scalar), with
+            ``mesh`` the displaced mesh (areas, log g, velocities at ``t``) and
+            ``state`` a :class:`PulsationTeffState` (each mode's ``xi_r / R`` and
+            the modes' own ``default`` dT/T, to modify or extend). Written in JAX,
+            it can be compiled and differentiated.
+        teff_index (int, optional): The Teff column, if not set by ``add_pulsation``.
+
+    Teff: when any mode has a Teff law, or ``teff_law`` is given, the Teff column
+    is multiplied by ``1 + dT/T``. The factor of the previous evaluation is
+    divided out first, so evaluations replace each other instead of compounding;
+    on a gravity-darkened :class:`~spice.models.roche.RocheModel` the factor acts
+    on the darkened Teff and survives re-darkening and
+    :func:`~spice.models.irradiation.run_heating`, which heats the pulsating Teff.
+    Evaluate pulsations before heating; the orbit functions do not advance them.
 
     Returns:
         MeshModel: The mesh model updated with pulsation effects.
@@ -1097,4 +1358,9 @@ def evaluate_pulsations(m: MeshModel, t: float, use_numerical_derivative: bool =
                 jnp.sum(pulsation_velocities, axis=0) * 8.052083333333332  # solRad/day to km/s
             )
         )
-    return _refresh_computed_log_g(result)
+        result = _refresh_computed_log_g(result)
+        if teff_index is not None:
+            result = _set_teff_index(result, teff_index)
+        if teff_law is not None or result.pulsation_teff_coupling is not None:
+            result = _evaluate_pulsation_teff(result, t, teff_law)
+    return result

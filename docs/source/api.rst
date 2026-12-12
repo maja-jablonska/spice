@@ -299,6 +299,12 @@ Pulsations
 
 .. autofunction:: spice.models.mesh_transform.reset_pulsations
 
+.. autoclass:: spice.models.mesh_transform.PulsationTeff
+
+.. autoclass:: spice.models.mesh_transform.PulsationTeffState
+
+.. autofunction:: spice.models.mesh_transform.adiabatic_teff
+
 Spots
 ~~~~~
 
