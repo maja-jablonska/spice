@@ -391,6 +391,9 @@ def _evaluate_rotation(mesh: MeshModel, t: ArrayLike) -> MeshModel:
                                 mesh.center_pulsation_offsets, t_rotation_matrix),
                             pulsation_velocities=jnp.matmul(
                                 mesh.pulsation_velocities, t_rotation_matrix),
+                            pulsation_accelerations=(
+                                None if mesh.pulsation_accelerations is None
+                                else jnp.matmul(mesh.pulsation_accelerations, t_rotation_matrix)),
                             rotation_velocities=averaged_face_velocities,
                             axis_radii=new_axis_radii)
     return _refresh_computed_log_g(rotated)
@@ -599,16 +602,24 @@ class PulsationTeffState(NamedTuple):
     default: Any
 
 
-def adiabatic_teff(period, mass, radius, nabla_ad: float = 0.4) -> PulsationTeff:
-    """The adiabatic, quasi-static estimate of a mode's Teff change.
+def adiabatic_teff(period, mass, radius, nabla_ad: float = 0.4, degree: int = 0) -> PulsationTeff:
+    """The adiabatic estimate of a mode's Teff change.
 
-    At the photosphere ``dP/P ~ dg/g = -(2 + sigma^2) xi_r / R`` with
-    ``sigma^2 = omega^2 R^3 / (G M)`` the dimensionless frequency, and an
-    adiabatic perturbation gives ``dT/T = nabla_ad dP/P``, so
-    ``f_T = -nabla_ad (2 + sigma^2)`` and no phase lag. Real stars are
-    non-adiabatic near the surface (Cepheids lag by a large fraction of a cycle):
-    treat this as a starting point, and fit ``f_T``/``psi_T`` (:class:`PulsationTeff`)
-    where data allow.
+    For an adiabatic perturbation ``dT/T = nabla_ad dP/P``, and at the surface the
+    Lagrangian pressure change is (Cowling approximation; Buta & Smith 1979;
+    Heynderickx et al. 1994; Dupret et al. 2003, eqs. 15-20)::
+
+        dP/P = -(4 + sigma^2 - l(l+1) / sigma^2) xi_r / R,
+
+    with ``sigma^2 = omega^2 R^3 / (G M)`` the dimensionless frequency. So
+    ``f_T = -nabla_ad (4 + sigma^2 - l(l+1)/sigma^2)`` and no phase lag
+    (``psi_T = 0``; equivalently ``|f_T|`` with a 180 deg lag): radial and p modes
+    are hottest when the star is smallest. For g modes (``sigma^2 << l(l+1)``)
+    the ``l(l+1)/sigma^2`` term dominates and flips the sign. The relation
+    assumes the Teff change equals the Lagrangian temperature change at the
+    photosphere, and real stars are non-adiabatic near the surface (Cepheids lag
+    by a large fraction of a cycle): treat it as a starting point and fit
+    ``f_T``/``psi_T`` (:class:`PulsationTeff`) where data allow.
 
     Args:
         period: Pulsation period, days.
@@ -616,18 +627,19 @@ def adiabatic_teff(period, mass, radius, nabla_ad: float = 0.4) -> PulsationTeff
         radius: Stellar radius, R_sun.
         nabla_ad: Adiabatic temperature gradient (0.4 for an ideal monatomic gas;
             lower in ionisation zones).
+        degree: Spherical degree ``l`` of the mode (``add_pulsation`` passes it).
     """
     omega = 2.0 * jnp.pi / (jnp.asarray(period) * 86400.0)
     sigma2 = omega ** 2 * (jnp.asarray(radius) * SOLAR_RAD_M) ** 3 / (G_SI * jnp.asarray(mass) * SOLAR_MASS_KG)
-    return PulsationTeff(f_T=-nabla_ad * (2.0 + sigma2), psi_T=0.0)
+    return PulsationTeff(f_T=-nabla_ad * (4.0 + sigma2 - degree * (degree + 1) / sigma2), psi_T=0.0)
 
 
-def _resolve_teff_spec(m: MeshModel, spec, period) -> Optional[PulsationTeff]:
+def _resolve_teff_spec(m: MeshModel, spec, period, degree: int = 0) -> Optional[PulsationTeff]:
     if spec is None:
         return None
     if isinstance(spec, str):
         if spec == "adiabatic":
-            return adiabatic_teff(period, m.mass, m.radius)
+            return adiabatic_teff(period, m.mass, m.radius, degree=int(degree))
         raise ValueError(f"unknown Teff law {spec!r}: use 'adiabatic', a PulsationTeff, or None.")
     if isinstance(spec, PulsationTeff):
         return spec
@@ -874,7 +886,7 @@ def add_pulsation(m: MeshModel, m_order: Float, l_degree: Float,
                        total_pad_len,
                        pulsation_axes, pulsation_angles)
     m = _set_travelling(m, harmonic_ind, sense)
-    spec = _resolve_teff_spec(m, teff, period)
+    spec = _resolve_teff_spec(m, teff, period, l_degree)
     if spec is not None or teff_index is not None:
         m = _set_teff_index(m, teff_index)
     if spec is not None or m.pulsation_teff_coupling is not None:
@@ -1009,7 +1021,7 @@ def add_pulsations(m: MeshModel, m_orders: Float[Array, "n_pulsations"], l_degre
         teff = [teff] * len(m_orders)
     if len(teff) != len(m_orders):
         raise ValueError("teff must have one entry per pulsation.")
-    specs = [_resolve_teff_spec(m, spec, periods[k]) for k, spec in enumerate(teff)]
+    specs = [_resolve_teff_spec(m, spec, periods[k], np.asarray(l_degrees)[k]) for k, spec in enumerate(teff)]
     if any(spec is not None for spec in specs) or teff_index is not None:
         m = _set_teff_index(m, teff_index)
     if any(spec is not None for spec in specs) or m.pulsation_teff_coupling is not None:
@@ -1030,6 +1042,7 @@ def _reset_pulsations(m: MeshModel) -> MeshModel:
         center_pulsation_offsets=jnp.zeros_like(m.center_pulsation_offsets),
         area_pulsation_offsets=jnp.zeros_like(m.area_pulsation_offsets),
         pulsation_velocities=jnp.zeros_like(m.pulsation_velocities),
+        pulsation_accelerations=None,
         pulsation_periods=jnp.nan * jnp.ones_like(m.pulsation_periods),
         fourier_series_parameters=jnp.nan *
         jnp.ones_like(m.fourier_series_parameters),
@@ -1073,7 +1086,9 @@ def _pulsation_displacements(m: MeshModel, harmonic_parameters: ArrayLike,
                          radius: float, pulsation_axis: ArrayLike, pulsation_angle: ArrayLike,
                          quadrature: Float[Array, "3"] = None,
                          quadrature_prim: Float[Array, "3"] = None,
-                         travelling: ArrayLike = 0.):
+                         travelling: ArrayLike = 0.,
+                         magnitudes_prim2: Float[Array, "3"] = None,
+                         quadrature_prim2: Float[Array, "3"] = None):
     """Calculate pulsation displacement using vector spherical harmonics.
 
     The displacement is decomposed as:
@@ -1101,6 +1116,8 @@ def _pulsation_displacements(m: MeshModel, harmonic_parameters: ArrayLike,
         quadrature, quadrature_prim: (3,) quadrature amplitudes and their time
             derivatives (only used for travelling modes).
         travelling: 0 (standing), +1 or -1 (sense of azimuthal motion).
+        magnitudes_prim2, quadrature_prim2: second time derivatives of the
+            amplitudes; when given, the element accelerations are returned too.
 
     The untilted mode is symmetric about ``m.rotation_axis``; it used to be
     symmetric about +z regardless of the rotation axis, so on a default
@@ -1151,13 +1168,16 @@ def _pulsation_displacements(m: MeshModel, harmonic_parameters: ArrayLike,
     vertex_r_hat = m.d_vertices / jnp.where(vertex_norms > 0., vertex_norms, 1.)
     center_r_hat = m.d_centers / jnp.linalg.norm(m.d_centers, axis=1, keepdims=True)
 
-    # Bases normalised to a peak of 1 (radial: Y r_hat; spheroidal; toroidal)
-    vR = (vY / scalar_norm(vY, surface_vertex))[:, None] * vertex_r_hat
-    cR = (cY / scalar_norm(cY))[:, None] * center_r_hat
-    vS = vS / vector_norm(vS, surface_vertex)
-    cS = cS / vector_norm(cS)
-    vT = vT / vector_norm(vT, surface_vertex)
-    cT = cT / vector_norm(cT)
+    # Bases normalised to a peak of 1 (radial: Y r_hat; spheroidal; toroidal).
+    # Centres use the vertices' (surface) peak too, so velocities and
+    # accelerations are the derivatives of the same field as the displacement
+    # (centres miss the exact peak, which overstated them by ~2% for l=2 at 1280 faces).
+    nY, nS, nT = (scalar_norm(vY, surface_vertex), vector_norm(vS, surface_vertex),
+                  vector_norm(vT, surface_vertex))
+    vR = (vY / nY)[:, None] * vertex_r_hat
+    cR = (cY / nY)[:, None] * center_r_hat
+    vS, cS = vS / nS, cS / nS
+    vT, cT = vT / nT, cT / nT
 
     def combine(R, S, T, a, b):
         standing = a[0] * R.real + a[1] * S.real + a[2] * T.real
@@ -1167,7 +1187,13 @@ def _pulsation_displacements(m: MeshModel, harmonic_parameters: ArrayLike,
     new_vertices = radius * combine(vR, vS, vT, magnitudes, quadrature)
     total_pulsation_velocity = radius * combine(cR, cS, cT, magnitudes_prim, quadrature_prim)
 
-    return jnp.nan_to_num(new_vertices), jnp.nan_to_num(total_pulsation_velocity)
+    if magnitudes_prim2 is None:
+        return jnp.nan_to_num(new_vertices), jnp.nan_to_num(total_pulsation_velocity)
+    if quadrature_prim2 is None:
+        quadrature_prim2 = jnp.zeros_like(magnitudes_prim2)
+    acceleration = radius * combine(cR, cS, cT, magnitudes_prim2, quadrature_prim2)
+    return (jnp.nan_to_num(new_vertices), jnp.nan_to_num(total_pulsation_velocity),
+            jnp.nan_to_num(acceleration))
 
 
 @jax.jit
@@ -1210,6 +1236,25 @@ def _pulsation_travelling(m: MeshModel) -> ArrayLike:
     if sense is None:
         return jnp.zeros(m.pulsation_periods.shape[0], dtype=m.pulsation_periods.dtype)
     return jnp.asarray(sense, dtype=m.pulsation_periods.dtype)
+
+
+def _fourier_second_derivatives(periods: ArrayLike, fourier_params: ArrayLike, t) -> ArrayLike:
+    """d^2/dt^2 of sum_n A_n cos(2 pi n t / P - phi_n), per series [unit / day^2].
+
+    ``periods`` (n,), ``fourier_params`` (n, n_terms, 2); NaN or zero periods give 0.
+    """
+    amps = jnp.nan_to_num(fourier_params[..., 0])
+    phases = jnp.nan_to_num(fourier_params[..., 1])
+    ok = jnp.isfinite(periods) & (periods != 0)
+    safe = jnp.where(ok, periods, 1.0)
+    n = jnp.arange(1, amps.shape[-1] + 1)
+    w = 2 * jnp.pi * n[None, :] / safe[:, None]
+    value = -jnp.sum(amps * w ** 2 * jnp.cos(w * t - phases), axis=-1)
+    return jnp.where(ok, value, 0.0)
+
+
+# R_sun / day^2 -> m / s^2
+_SOLAR_RAD_PER_DAY2_TO_M_S2 = SOLAR_RAD_M / 86400.0 ** 2
 
 
 def _quadrature_parameters(fourier_params: ArrayLike) -> ArrayLike:
@@ -1334,10 +1379,21 @@ def evaluate_pulsations(m: MeshModel, t: float, use_numerical_derivative: bool =
 
         harmonic_params = m.spherical_harmonics_parameters
 
+        # Accelerations (always analytic): second derivatives of every series
+        t_acc = jnp.nan_to_num(t)
+        acc_params = jnp.nan_to_num(m.fourier_series_parameters)
+        n_acc = acc_params.shape[0]
+        flat_acc = acc_params.reshape(n_acc * 3, acc_params.shape[2], 2)
+        flat_acc_periods = jnp.repeat(m.pulsation_periods, 3)
+        acceleration_magnitudes = _fourier_second_derivatives(
+            flat_acc_periods, flat_acc, t_acc).reshape(n_acc, 3)
+        quadrature_acceleration_magnitudes = _fourier_second_derivatives(
+            flat_acc_periods, _quadrature_parameters(flat_acc), t_acc).reshape(n_acc, 3)
+
         # vmap over modes; magnitudes and magnitudes_prim are now (n_modes, 3)
-        vert_offsets, pulsation_velocities = jax.vmap(
+        vert_offsets, pulsation_velocities, pulsation_accelerations = jax.vmap(
             _pulsation_displacements,
-            in_axes=(None, 0, 0, 0, None, 0, 0, 0, 0, 0)
+            in_axes=(None, 0, 0, 0, None, 0, 0, 0, 0, 0, 0, 0)
         )(m, harmonic_params,
           pulsation_magnitudes,
           pulsation_velocity_magnitudes,
@@ -1346,7 +1402,9 @@ def evaluate_pulsations(m: MeshModel, t: float, use_numerical_derivative: bool =
           m.pulsation_angles,
           quadrature_magnitudes,
           quadrature_velocity_magnitudes,
-          _pulsation_travelling(m))
+          _pulsation_travelling(m),
+          acceleration_magnitudes,
+          quadrature_acceleration_magnitudes)
 
         combined_vertices = jnp.nan_to_num(jnp.sum(vert_offsets, axis=0))
         area_offsets, center_offsets = _pulsation_geometry_offsets(m, combined_vertices)
@@ -1356,7 +1414,9 @@ def evaluate_pulsations(m: MeshModel, t: float, use_numerical_derivative: bool =
             area_pulsation_offsets=area_offsets,
             pulsation_velocities=jnp.nan_to_num(
                 jnp.sum(pulsation_velocities, axis=0) * 8.052083333333332  # solRad/day to km/s
-            )
+            ),
+            pulsation_accelerations=jnp.nan_to_num(
+                jnp.sum(pulsation_accelerations, axis=0) * _SOLAR_RAD_PER_DAY2_TO_M_S2),
         )
         result = _refresh_computed_log_g(result)
         if teff_index is not None:

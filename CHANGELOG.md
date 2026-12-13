@@ -33,7 +33,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   volume convention and earlier results.
 - **Pulsation-induced Teff changes.** `add_pulsation(..., teff=, teff_index=)`
   gives a mode a Teff law: `"adiabatic"` (`adiabatic_teff`,
-  δT/T = −∇_ad (2 + σ²) ξ_r/R), or `PulsationTeff(f_T, psi_T, series)`, a
+  δT/T = −∇_ad (4 + σ² − l(l+1)/σ²) ξ_r/R, after Buta & Smith 1979 and
+  Dupret et al. 2003; opposite in sign for g modes), or `PulsationTeff(f_T, psi_T, series)`, a
   coupling and phase lag to the radial displacement and/or a free δT/T Fourier
   series, all differentiable for fitting. `evaluate_pulsations(..., teff_law=)`
   takes a user function instead (it receives each mode's ξ_r/R and the built-in
@@ -79,6 +80,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   exactly on a latitude-band edge, such as the equator of a symmetric mesh,
   in either band depending on rounding, so heated Teff changed with
   orientation by up to 266 K. Such faces now always go to the upper band.
+- **Pulsating stars' log g left out the pulsational acceleration.** The
+  effective gravity was GM/r² (minus the centrifugal term), so a mode changed
+  it by −2 ξ_r/R instead of the standard −(2 + σ²) ξ_r/R
+  (σ² = ω²R³/GM; ≈ 6 for a δ Cep-like Cepheid, so the log g swing was ~4×
+  too small). `evaluate_pulsations` now stores each element's acceleration
+  (`MeshModel.pulsation_accelerations`, m/s²) and `log_gs` includes its radial
+  part. Roche gravity darkening keeps the static gravity
+  (`RocheModel.static_log_gs`).
+- Pulsation velocities at face centres were normalised by the pattern's peak
+  over the centres rather than over the surface vertices, overstating them
+  relative to the displacement for non-radial modes (~2% for l = 2 at 1280
+  faces; less at higher resolution). Both now use the surface peak.
 
 ## [1.10.0] - 2026-12-02
 

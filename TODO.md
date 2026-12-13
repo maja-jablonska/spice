@@ -14,6 +14,17 @@ Collected 2026-12-08 after the Roche, occlusion and mesh-convergence work
       dT/T series), user override (`evaluate_pulsations(teff_law=...)`).
 - [ ] **Advance pulsations inside the orbit functions** (per-epoch geometry and Teff, then
       heating per epoch; heat-once must then be off for pulsating bodies).
+- [ ] **Pulsation Teff patterns from the literature** (survey 2026-12-12; the adiabatic
+      preset and the pulsational acceleration in log g are fixed):
+      - literature-convention inputs: complex flux f of mode identification
+        (Daszyńska-Daszkiewicz+ 2002, e^{-iωt}: f_T = |f|/4, psi_T = -arg f) and
+        Watson / Balona-Stobie (R, psi_T); typical δ Sct |f| 5-30 at 90-180°, β Cep |f| ~8-15 near 180°;
+      - helper turning a tabulated Teff(phase) curve (e.g. SPIPS, Cepheids / RR Lyr) into the free series;
+      - white-dwarf convective filter (Wu 2001; Montgomery 2005): linear part is
+        f_T / sqrt(1 + (ωτ)²), lag arctan(ωτ); nonlinear part needs per-element time integration;
+      - Hough-function (traditional approximation) patterns for g modes in rotators
+        (Townsend 2003), given as P_l^m coefficients, with λ replacing l(l+1) in the adiabatic preset;
+      - tidal-axis modes (tidally tilted / single-sided pulsators, heartbeat stars), with the orbit item above.
 - [ ] **Pulsations on `RocheModel`** are allowed but never validated: spherical-harmonic
       modes are placed on the distorted surface.
 - [ ] **Contact binaries** are refused. They need a common-envelope surface construction

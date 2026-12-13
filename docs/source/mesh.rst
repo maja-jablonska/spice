@@ -328,7 +328,10 @@ Temperature changes
 ^^^^^^^^^^^^^^^^^^^
 
 By default pulsations move the surface only: areas, velocities and log g
-change, the Teff column does not. Give a mode a Teff law with ``teff=``, and
+change, the Teff column does not. Log g is the effective gravity, including the
+pulsational acceleration, so a mode changes it by the standard
+:math:`\delta g/g = -(2 + \sigma^2)\,\xi_r/R` (Roche gravity darkening keeps
+the static gravity). Give a mode a Teff law with ``teff=``, and
 ``teff_index=`` for the Teff column (a :class:`~spice.models.roche.RocheModel`
 knows its own). The relative change :math:`\delta T/T` follows the mode's own
 pattern, standing or travelling, and
@@ -353,12 +356,20 @@ column by :math:`1 + \delta T/T`. There are three ways to choose the law:
      - Prescriptions SPICE does not implement
 
 **Assumed laws.** ``teff="adiabatic"`` uses
-:func:`~spice.models.mesh_transform.adiabatic_teff`. At the photosphere
-:math:`\delta P/P \approx \delta g/g = -(2 + \sigma^2)\,\xi_r/R`, with
-:math:`\sigma^2 = \omega^2 R^3/GM`, and an adiabatic change has
-:math:`\delta T/T = \nabla_\mathrm{ad}\,\delta P/P`. The star is therefore
-hottest when smallest, with no lag; ``nabla_ad`` defaults to 0.4. Real stars are
-non-adiabatic near the surface, so
+:func:`~spice.models.mesh_transform.adiabatic_teff`. An adiabatic change has
+:math:`\delta T/T = \nabla_\mathrm{ad}\,\delta P/P`, and at the surface the
+Lagrangian pressure change of a mode of degree :math:`\ell` is (Buta & Smith
+1979; Heynderickx et al. 1994; Dupret et al. 2003)
+
+.. math::
+
+   \frac{\delta P}{P} = -\left(4 + \sigma^2 - \frac{\ell(\ell+1)}{\sigma^2}\right)\frac{\xi_r}{R},
+   \qquad \sigma^2 = \frac{\omega^2 R^3}{GM}.
+
+Radial and p modes are therefore hottest when the star is smallest, with no
+lag. For g modes (:math:`\sigma^2 \ll \ell(\ell+1)`) the last term dominates
+and the sign flips. ``nabla_ad`` defaults to 0.4. Real stars are non-adiabatic
+near the surface, so
 :class:`~spice.models.mesh_transform.PulsationTeff` takes a coupling and a lag:
 
 .. math::
@@ -407,7 +418,8 @@ A radial mode of a Cepheid-like giant with each kind of law:
    :class: only-dark
 
 The geometry alone gives 0.18 mag at 5500 Å. The temperature changes dominate:
-1.2 mag with the adiabatic law and 1.7 mag with the lagged coupling. The free series sets the Teff curve
+1.6 mag with the adiabatic law (:math:`f_T \approx -4.0` for this star, no lag) and
+1.7 mag with the same coupling lagged by 0.6 rad, which moves the maximum earlier. The free series sets the Teff curve
 independently of the radius.
 
 **Fitted from data.** Every value in a :class:`~spice.models.mesh_transform.PulsationTeff`

@@ -51,6 +51,7 @@ from .mesh_model import (
     MeshModel,
     _default_los_vector,
     _mesh_volume,
+    _with_pulsation_acceleration,
     create_harmonics_params,
 )
 from .utils import calculate_axis_radii, cast_normalized_to_los, rotation_matrix, rotation_matrix_prim
@@ -328,7 +329,7 @@ def _darken(mesh):
     """Write ``base_teff`` times the gravity-darkening factor (and any pulsation factor) into the Teff column."""
     if getattr(mesh, "base_teff", None) is None:
         return mesh
-    teff = mesh.base_teff * _darkening_scale(mesh.log_gs, mesh.base_areas, mesh.roche_parameters[6])
+    teff = mesh.base_teff * _darkening_scale(mesh.static_log_gs, mesh.base_areas, mesh.roche_parameters[6])
     factor = getattr(mesh, "teff_pulsation_factor", None)
     if factor is not None:                       # pulsation acts on the darkened Teff
         teff = teff * factor
@@ -429,11 +430,24 @@ class RocheModel(MeshModel):
     def mus(self):
         return cast_normalized_to_los(self.normals, self.los_vector)
 
-    @property
-    def log_gs(self):
+    def _roche_g(self):
         q, F, a, d = (self.roche_parameters[i] for i in (0, 1, 2, 5))
         d_body = (self.centers - self.center) @ self.body_frame
-        g = _GM_SUN_OVER_RSUN2 * self.mass / a ** 2 * jnp.linalg.norm(roche_gradient(d_body / a, q, F, d), axis=-1)
+        return _GM_SUN_OVER_RSUN2 * self.mass / a ** 2 * jnp.linalg.norm(roche_gradient(d_body / a, q, F, d), axis=-1)
+
+    @property
+    def static_log_gs(self):
+        """log10 Roche effective gravity (tides + rotation) in cgs, without the pulsational acceleration.
+
+        Gravity darkening follows this one: pulsational Teff changes come from the
+        modes' Teff laws, not from von Zeipel's law.
+        """
+        return jnp.log10(self._roche_g() * 100.0)
+
+    @property
+    def log_gs(self):
+        """log10 effective gravity in cgs: Roche gravity plus the pulsational acceleration."""
+        g = _with_pulsation_acceleration(self, self.centers - self.center, self._roche_g())
         return jnp.log10(g * 100.0)
 
     @property
@@ -671,6 +685,8 @@ def orient_roche(mesh: MeshModel, companion_direction, orbital_angular_momentum)
         vertices_pulsation_offsets=rot(mesh.vertices_pulsation_offsets),
         center_pulsation_offsets=rot(mesh.center_pulsation_offsets),
         pulsation_velocities=rot(mesh.pulsation_velocities),
+        pulsation_accelerations=(None if mesh.pulsation_accelerations is None
+                                 else rot(mesh.pulsation_accelerations)),
         pulsation_axes=rot(mesh.pulsation_axes),
         rotation_axis=axis,
         rotation_matrix=rotation_matrix(axis),
