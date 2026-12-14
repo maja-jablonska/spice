@@ -69,13 +69,33 @@ def calculate_log_gs(mass: float, d_centers: ArrayLike, rot_velocities: ArrayLik
     return _log_g_from_squared_speeds(mass, d_centers, jnp.square(jnp.asarray(rot_velocities)))
 
 
-def _log_g_from_squared_speeds(mass, d_centers, squared_speeds):
+def _g_from_squared_speeds(mass, d_centers, squared_speeds):
     # Use squared speeds directly so gradients remain finite at zero rotation.
     # g in m/s^2 (d_centers in solar radii, mass in solar masses; 274.20011... = GM_sun/R_sun^2)
     r = jnp.linalg.norm(d_centers, axis=1)
-    g_mks = (274.20011165737316 * mass / jnp.power(r, 2)) - squared_speeds * 1e6 / (695700000.0 * r)
+    return (274.20011165737316 * mass / jnp.power(r, 2)) - squared_speeds * 1e6 / (695700000.0 * r)
+
+
+def _log_g_from_squared_speeds(mass, d_centers, squared_speeds):
     # Return log10(g) in cgs (cm/s^2), the standard astronomical convention.
-    return jnp.log10(g_mks * 100.0)
+    return jnp.log10(_g_from_squared_speeds(mass, d_centers, squared_speeds) * 100.0)
+
+
+def _with_pulsation_acceleration(mesh, d_centers, g_mks):
+    """Effective gravity [m/s^2] including the pulsational acceleration.
+
+    In the frame moving with a surface element, hydrostatic balance holds
+    against ``g - a`` (``a`` the element's acceleration), so the effective
+    gravity along the radius is ``g + r_hat . a``. For a mode
+    ``xi_r = eps R cos(omega t)`` this gives the standard
+    ``dg/g = -(2 + sigma^2) xi_r / R`` (``sigma^2 = omega^2 R^3 / GM``) instead of
+    the purely geometric ``-2 xi_r / R``.
+    """
+    acc = getattr(mesh, "pulsation_accelerations", None)
+    if acc is None:
+        return g_mks
+    r_hat = d_centers / jnp.linalg.norm(d_centers, axis=1, keepdims=True)
+    return g_mks + jnp.sum(acc * r_hat, axis=1)
 
 
 def _mesh_volume(vertices: Float[Array, "n_vertices 3"],
@@ -105,9 +125,10 @@ MeshModelNamedTuple = namedtuple("MeshModel",
                                   "roche_parameters", "body_frame", "roche_shape",
                                   "area_correction", "base_teff",
                                   "pulsation_teff_coupling", "pulsation_teff_series",
-                                  "pulsation_teff_index", "teff_pulsation_factor"],
+                                  "pulsation_teff_index", "teff_pulsation_factor",
+                                  "pulsation_accelerations"],
                                  defaults=(False, None, None, None, None, 1.0, None,
-                                           None, None, None, None))
+                                           None, None, None, None, None))
 
 
 class MeshModel(Model, MeshModelNamedTuple):
@@ -229,6 +250,9 @@ class MeshModel(Model, MeshModelNamedTuple):
     pulsation_teff_series: Optional[Float[Array, "n_puls_orders n_fourier_orders 2"]]
     pulsation_teff_index: Optional[int]
     teff_pulsation_factor: Optional[Float[Array, "n_mesh_elements"]]
+    # Pulsational acceleration of each element [m/s^2] at the last evaluate_pulsations
+    # (None when not pulsating); its radial part enters the effective gravity.
+    pulsation_accelerations: Optional[Float[Array, "n_mesh_elements 3"]]
 
     @property
     def areas(self) -> Float[Array, "n_mesh_elements"]:
@@ -243,12 +267,15 @@ class MeshModel(Model, MeshModelNamedTuple):
 
     @property
     def log_gs(self) -> Float[Array, "n_mesh_elements"]:
-        """log10 surface gravity per element in cgs, including rotational reduction."""
-        return _log_g_from_squared_speeds(
-            self.mass,
-            self.centers - self.center,
-            jnp.sum(jnp.square(self.rotation_velocities), axis=1)
-        )
+        """log10 effective surface gravity per element in cgs.
+
+        Newtonian gravity at the (displaced) element, reduced by the centrifugal
+        term of rotation and corrected by the pulsational acceleration (see
+        :func:`_with_pulsation_acceleration`).
+        """
+        d_centers = self.centers - self.center
+        g = _g_from_squared_speeds(self.mass, d_centers, jnp.sum(jnp.square(self.rotation_velocities), axis=1))
+        return jnp.log10(_with_pulsation_acceleration(self, d_centers, g) * 100.0)
 
     @property
     def vertices(self) -> Float[Array, "n_vertices 3"]:

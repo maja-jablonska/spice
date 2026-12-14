@@ -35,9 +35,24 @@ def test_adiabatic_coupling_value():
     omega = 2 * np.pi / (period * 86400)
     sigma2 = omega ** 2 * (radius * SOLAR_RAD_M) ** 3 / (G_SI * mass * SOLAR_MASS_KG)
     law = adiabatic_teff(period, mass, radius)
-    assert float(law.f_T) == pytest.approx(-0.4 * (2 + sigma2), rel=1e-12)
+    # Lagrangian dP/P = -(4 + sigma^2 - l(l+1)/sigma^2) xi_r/R (Buta & Smith 1979; Dupret+ 2003)
+    assert float(law.f_T) == pytest.approx(-0.4 * (4 + sigma2), rel=1e-12)
     assert law.psi_T == 0.0
-    assert float(adiabatic_teff(period, mass, radius, nabla_ad=0.2).f_T) == pytest.approx(-0.2 * (2 + sigma2))
+    assert float(adiabatic_teff(period, mass, radius, nabla_ad=0.2).f_T) == pytest.approx(-0.2 * (4 + sigma2))
+    assert float(adiabatic_teff(period, mass, radius, degree=2).f_T) == pytest.approx(
+        -0.4 * (4 + sigma2 - 6 / sigma2), rel=1e-12)
+
+
+def test_adiabatic_g_mode_has_opposite_sign():
+    # SPB-like g mode: sigma^2 << l(l+1), the l(l+1)/sigma^2 term dominates
+    law = adiabatic_teff(1.5, 4.0, 3.0, degree=1)
+    assert float(law.f_T) > 0
+
+
+def test_adiabatic_string_uses_mode_degree(star):
+    m = add_pulsation(star, 0, 2, P, AMP, teff="adiabatic", teff_index=0)
+    assert float(m.pulsation_teff_coupling[0 + m.max_pulsation_mode * 2, 0]) == pytest.approx(
+        float(adiabatic_teff(P, 1.0, 1.0, degree=2).f_T))
 
 
 @pytest.mark.parametrize("t", [0.0, 0.13, 0.5, 0.81])
@@ -262,3 +277,41 @@ def test_grad_wrt_time(star):
     g = jax.grad(lambda t: evaluate_pulsations(m, t).parameters[0, 0])(0.3)
     expected = T0 * -3.0 * -A * 2 * np.pi / P * np.sin(2 * np.pi * 0.3 / P)
     assert float(g) == pytest.approx(expected, rel=1e-6)
+
+
+# -- effective gravity --------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def gstar():
+    return IcosphereModel.construct(1280, 2.5, 2.0, [7000.0, 4.0], ["teff", "logg"])
+
+
+@pytest.mark.parametrize("l_degree", [0, 2])
+@pytest.mark.parametrize("t", [0.0, 0.03])
+def test_effective_gravity_includes_pulsational_acceleration(gstar, l_degree, t):
+    """dg/g = -(2 + sigma^2) xi_r / R, not the geometric -2 xi_r / R."""
+    period, mass, radius, eps = 0.1, 2.0, 2.5, 1e-4
+    star = gstar
+    sigma2 = (2 * np.pi / (period * 86400)) ** 2 * (radius * SOLAR_RAD_M) ** 3 / (G_SI * mass * SOLAR_MASS_KG)
+    m = evaluate_pulsations(add_pulsation(star, 0, l_degree, period, jnp.array([[eps, 0.0]])), t)
+    c0 = np.asarray(star.centers)
+    xi = np.sum((np.asarray(m.centers) - c0) * c0, axis=1) / np.linalg.norm(c0, axis=1) / radius
+    dg = 10 ** (np.asarray(m.log_gs) - np.asarray(star.log_gs)) - 1
+    k = np.abs(xi) > 0.3 * np.abs(xi).max()
+    # facet centroids sit inside the sphere: ~1% discretisation at 1280 faces
+    np.testing.assert_allclose(dg[k] / xi[k], -(2 + sigma2), rtol=2e-2)
+    np.testing.assert_allclose(m.parameters[:, 1], m.log_gs)     # the atmosphere column follows
+    reset = reset_pulsations(m)
+    assert reset.pulsation_accelerations is None
+    np.testing.assert_allclose(reset.log_gs, star.log_gs)
+
+
+def test_roche_darkening_ignores_pulsational_acceleration():
+    """Gravity darkening follows the static Roche gravity; log g gets the acceleration."""
+    star = RocheModel.construct(320, 1.2, 1.5, 1.0, [T0, 4.4], ["teff", "logg"], separation=5.0,
+                                teff_index=0)
+    m = evaluate_pulsations(add_pulsation(star, 0, 0, 0.2, jnp.array([[1e-3, 0.0]])), 0.0)
+    np.testing.assert_allclose(m.static_log_gs, np.log10(m._roche_g() * 100.0))
+    assert not np.allclose(m.log_gs, m.static_log_gs)
+    still = m._replace(pulsation_accelerations=None)
+    np.testing.assert_allclose(run_darkening(m).parameters[:, 0], run_darkening(still).parameters[:, 0])
