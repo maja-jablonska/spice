@@ -178,3 +178,125 @@ the problem:
 - luminosities and magnitudes: "Luminosity and mesh convergence" in
   :doc:`synthetic_photometry`;
 - eclipses: "Occlusion and mesh resolution" in :doc:`binaries`.
+
+.. _flux-accuracy:
+
+Flux accuracy and out-of-eclipse normalisation
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+A mesh's flux error has two parts with different behaviour.
+
+**A constant bias.** Meshes are scaled to the volume of the true surface, so
+the polyhedron has slightly *more* surface area than the star it represents.
+The mean projected area of a convex body is a quarter of its surface area,
+so every flux comes out too bright by the surface-area excess
+``sum(mesh.areas) / (4 pi R^2) - 1``. For a sphere that is 4.0e-3 at 320 faces,
+9.9e-4 at 1280, 2.5e-4 at 5120 and 6.1e-5 at 20480, which is 4.3, 1.1, 0.27 and
+0.07 mmag. Limb darkening does not change it (the limb-darkening integral is
+correct to 6e-5 or better at every level). The bias is the same at every phase
+and for every mesh of the same resolution.
+
+**A phase-dependent shape error.** What is left after dividing a light curve by
+its mean. It comes from the faceted limb, from eclipse edges crossing coarse
+faces and from sharp features sampled at face centres.
+
+Dividing a light curve by its out-of-eclipse level (or its median, or a fitted
+zero point) removes the bias and leaves only the shape error. Do this when
+fitting relative photometry: it is the usual practice for eclipsing binaries
+and transits, and the cost of a given accuracy drops by about a factor of 16
+(two refinement levels). SPICE does not apply it for you, because absolute
+fluxes and spectra are meaningful on their own (spectral energy distributions,
+luminosities, distances), and because many light curves have no flat
+out-of-eclipse level to divide by (ellipsoidal variation, reflection, spots).
+Two bodies of the same resolution share the same bias, so their light ratio is
+unaffected.
+
+For absolute fluxes, remove the bias with
+:func:`~spice.models.mesh_model.correct_area_excess`:
+
+.. code-block:: python
+
+    from spice.models import IcosphereModel, correct_area_excess
+
+    star = correct_area_excess(IcosphereModel.construct(1280, 1.0, 1.0, ...))
+
+It stores the ratio of true to faceted surface area in
+``mesh.area_correction`` and applies it to ``areas`` and
+``visible_cast_areas``, so fluxes, spectra and luminosities come out right,
+while the geometry, including eclipse clipping, stays volume-matched.
+The factor depends only on the subdivision level. It is exact for spheres and
+matches the area excess of a :class:`~spice.models.RocheModel` to 0.5% of the
+excess. In a test over 48 viewing directions the mean flux error at 320 faces
+dropped from 4.0e-3 to 3e-5 for a sphere and to 7e-6 for a Roche star.
+Apply it to the meshes as constructed; it carries through rotation, pulsation
+and orbits, and eclipses scale by the same factor. It is off by default, which
+keeps the volume-matched convention PHOEBE uses and the results of earlier
+versions. Pulsations change the true area too; the correction covers only the
+faceting part.
+
+Shape errors of normalised light curves (48 phases, linear limb darkening
+``u = 0.6``, 5500 A), relative to the 20480-face mesh, from
+``tutorial/paper_results/mesh_convergence/convergence.py``:
+
+.. list-table:: Normalised light-curve error (rms / max) by mesh resolution
+   :header-rows: 1
+   :widths: 34 22 22 22
+
+   * - Case
+     - 320 faces
+     - 1280 faces
+     - 5120 faces
+   * - Tidally distorted (Roche) star at 70% of the critical radius
+     - 3.8e-4
+     - 1.1e-4
+     - 1.7e-5
+   * - Star filling its Roche lobe (cusp at L1)
+     - 9.8e-4
+     - 3.1e-4
+     - 7.7e-5
+   * - 15° spot with a sharp edge
+     - 2.5e-3
+     - 1.6e-3
+     - 1.3e-4
+   * - 15° spot with a smooth edge
+     - 7.7e-4
+     - 1.0e-4
+     - 2.0e-5
+   * - Central eclipse, 0.7 R on 1 R (rms / max)
+     - 5.1e-4 / 1.1e-3
+     - 1.3e-4 / 2.6e-4
+     - 2.6e-5 / 5.4e-5
+   * - Grazing eclipse, impact parameter 1.45 (rms / max)
+     - 8.6e-4 / 1.7e-3
+     - 2.0e-4 / 3.8e-4
+     - 4.0e-5 / 7.6e-5
+   * - Transit of a 0.1 R body, limb darkened (rms / max)
+     - 1.2e-4 / 2.6e-4
+     - 1.7e-5 / 4.2e-5
+     - 3.0e-6 / 7.0e-6
+   * - Reflection effect, A + K Roche pair, heated / unheated flux (rms / max)
+     - 8.0e-5 / 2.0e-4
+     - 1.8e-5 / 4.6e-5
+     - 3.6e-6 / 9.3e-6
+   * - Same, with horizontal heat redistribution on the K star (rms / max)
+     - 5.8e-4 / 1.5e-3
+     - 5.7e-5 / 1.5e-4
+     - 6.9e-6 / 1.6e-5
+
+Errors fall by 4-5 per level (the square of the face size) except for sharp
+spot edges, which converge only once faces are much smaller than the spot
+boundary. Use a smooth spot edge, or refine there. The filled Roche lobe is
+3-4 times worse than a detached star because of the cusp at the L1 point.
+The transit of a uniform disc agrees with the analytic overlap of two circles
+to 7e-6 at 20480 faces.
+
+The reflection rows are the error of the reflection signal alone: the heated
+light curve divided by the unheated one, so that the limb and eclipse errors
+above cancel. The pair is 10,000 K + 5,000 K, P = 0.55 d, i = 80°, with a
+26 ppt reflection hump (19 ppt with redistribution). Heating converges like
+the geometry: at 1280 faces the hump is right to 0.07% of its size, about
+0.02 mmag, the same as the difference from PHOEBE at that resolution
+(:doc:`irradiation`). Spheres and the wilson and horvat schemes give the same
+errors. Horizontal redistribution averages over 32 latitude bands, which a
+320-face mesh fills with only a few faces each: use 1280 faces or more, or
+fewer bands (``n_bands``), with it.

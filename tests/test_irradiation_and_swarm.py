@@ -55,6 +55,7 @@ def test_view_factor_of_closed_shell_is_one():
 def test_central_transit_depth_is_area_ratio(star):
     bb = Blackbody()
     wl = jnp.log10(jnp.array([5000.0]))
+    # Plain floats: pytest.approx inspects ``.flat``, which JAX arrays lack (JAX >= 0.12).
     f0 = float(simulate_observed_flux(bb.intensity, star, wl)[0, 0])
     f1 = float(simulate_observed_flux(bb.intensity, occlude_by_swarm(star, _single_panel([0., 0., 10.], 0.2)), wl)[0, 0])
     assert 1 - f1 / f0 == pytest.approx(0.04, rel=0.05)

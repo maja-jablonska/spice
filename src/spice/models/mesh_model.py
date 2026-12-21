@@ -7,6 +7,9 @@ import jax
 from typing import List, Optional, Union, TYPE_CHECKING
 from collections import namedtuple
 import warnings
+import functools
+import math
+import numpy as np
 
 from .mesh_generation import icosphere
 from .model import Model
@@ -103,8 +106,13 @@ MeshModelNamedTuple = namedtuple("MeshModel",
                                   "max_pulsation_mode", "max_fourier_order", "spherical_harmonics_parameters",
                                   "pulsation_periods", "fourier_series_parameters",
                                   "pulsation_axes", "pulsation_angles", "override_log_g",
-                                  "pulsation_travelling"],
-                                 defaults=(False, None))
+                                  "pulsation_travelling",
+                                  "roche_parameters", "body_frame", "roche_shape",
+                                  "area_correction", "base_teff",
+                                  "pulsation_teff_coupling", "pulsation_teff_series",
+                                  "pulsation_teff_index", "teff_pulsation_factor"],
+                                 defaults=(False, None, None, None, None, 1.0, None,
+                                           None, None, None, None))
 
 
 _MESH_SCALAR_FIELDS = ("radius", "mass", "rotation_velocity", "orbital_velocity")
@@ -210,6 +218,37 @@ class MeshModel(Model, MeshModelNamedTuple):
     # about rotation_axis; SPICE stars spin clockwise about it). None = all standing.
     pulsation_travelling: Optional[Float[Array, "n_puls_orders"]]
 
+    # Tidally distorted (Roche) bodies only; None for spherical meshes.
+    # roche_parameters = [q, F, a, omega_rot, potential, d, beta, teff_index]
+    # (d = current separation / a); body_frame maps the Roche frame (x to the
+    # companion, z along the orbital angular momentum) to the world frame;
+    # roche_shape is the eccentric-orbit shape table (a dict), or None.
+    # See spice.models.roche.
+    roche_parameters: Optional[Float[Array, "8"]]
+    body_frame: Optional[Float[Array, "3 3"]]
+    roche_shape: Optional[dict]
+
+    # Ratio of the true surface area to the faceted mesh's (1.0 = no correction);
+    # set by correct_area_excess and applied to areas and visible_cast_areas.
+    area_correction: float
+
+    # Gravity-darkened (Roche) bodies only: Teff of each element before gravity
+    # darkening. The Teff column is derived from it whenever the geometry
+    # changes; None when there is no darkening to apply (override_teff, or no
+    # Teff column). See spice.models.roche.
+    base_teff: Optional[Float[Array, "n_mesh_elements"]]
+
+    # Pulsation-induced Teff changes (None until a mode is given a Teff law; see
+    # add_pulsation(teff=...) and evaluate_pulsations(teff_law=...)).
+    # pulsation_teff_coupling[k] = [f_T, psi_T]: dT/T = f_T * xi_r / R, lagged by psi_T;
+    # pulsation_teff_series[k] = free Fourier series of dT/T, [amplitude, phase] pairs;
+    # pulsation_teff_index is the Teff column; teff_pulsation_factor = 1 + dT/T per
+    # element, as currently applied to that column (divided out before the next one).
+    pulsation_teff_coupling: Optional[Float[Array, "n_puls_orders 2"]]
+    pulsation_teff_series: Optional[Float[Array, "n_puls_orders n_fourier_orders 2"]]
+    pulsation_teff_index: Optional[int]
+    teff_pulsation_factor: Optional[Float[Array, "n_mesh_elements"]]
+
     def __new__(cls, *args, **kwargs):
         names = MeshModelNamedTuple._fields
         bound = dict(MeshModelNamedTuple._field_defaults)
@@ -246,8 +285,9 @@ class MeshModel(Model, MeshModelNamedTuple):
         An undeformed sphere sums to approximately 4*pi; pulsations change this
         sum. Unlike :attr:`cast_areas`, these need the reference radius squared
         when converting to physical area (see "Mesh area conventions" in README).
+        Includes :attr:`area_correction` (see :func:`correct_area_excess`).
         """
-        return self.base_areas + self.area_pulsation_offsets
+        return (self.base_areas + self.area_pulsation_offsets) * jnp.expand_dims(self.area_correction, -1)
 
     @property
     def log_gs(self) -> Float[Array, "n_mesh_elements"]:
@@ -337,9 +377,63 @@ class MeshModel(Model, MeshModelNamedTuple):
 
     @property
     def visible_cast_areas(self) -> Float[Array, "n_mesh_elements"]:
-        """Cast area minus occluded area for front-facing elements (mu > 0), else 0 [R_sun^2]."""
+        """Cast area minus occluded area for front-facing elements (mu > 0), else 0 [R_sun^2].
+
+        Includes :attr:`area_correction` (see :func:`correct_area_excess`);
+        :attr:`cast_areas` and ``occluded_areas`` are the raw facet geometry.
+        """
         zero = jnp.asarray(0.0, dtype=self.cast_areas.dtype)
-        return jnp.where(self.mus > 0, self.cast_areas - jnp.nan_to_num(self.occluded_areas, zero), zero)
+        return jnp.expand_dims(self.area_correction, -1) * jnp.where(
+            self.mus > 0, self.cast_areas - jnp.nan_to_num(self.occluded_areas, zero), zero)
+
+
+@functools.lru_cache(maxsize=None)
+def _icosphere_area_correction(n_faces: int) -> float:
+    """True / faceted surface area of the volume-matched unit icosphere."""
+    vertices, faces, areas, _ = icosphere(n_faces)
+    vertices = np.asarray(vertices, dtype=np.float64)
+    faces = np.asarray(faces, dtype=np.int64)
+    a, b, c = (vertices[faces[:, i]] for i in range(3))
+    volume = abs(np.sum(np.einsum("ij,ij->i", a, np.cross(b, c)))) / 6.0
+    area = 0.5 * np.sum(np.linalg.norm(np.cross(b - a, c - a), axis=1))
+    area *= ((4.0 / 3.0) * np.pi / volume) ** (2.0 / 3.0)   # volume-matched, as built
+    return float(4.0 * np.pi / area)
+
+
+def correct_area_excess(mesh: MeshModel) -> MeshModel:
+    """Remove the flux bias of a faceted mesh.
+
+    Meshes are scaled to the volume of the surface they represent, so the
+    polyhedron has slightly more surface area than the star, and since the mean
+    projected area of a convex body is a quarter of its surface area, every flux
+    comes out too bright by the same factor: 4.0e-3 at 320 faces, 9.9e-4 at 1280,
+    2.5e-4 at 5120, 6.2e-5 at 20480. This sets :attr:`MeshModel.area_correction`
+    to the ratio of true to faceted area, which scales :attr:`MeshModel.areas` and
+    :attr:`MeshModel.visible_cast_areas` (and so fluxes, spectra and luminosities)
+    while the geometry stays volume-matched.
+
+    The factor depends only on the subdivision level, so it is taken from the
+    icosphere with the same number of faces. It is exact for spheres and matches
+    the area excess of a tidally distorted :class:`~spice.models.RocheModel` to
+    0.5% of the excess (2e-5 of the flux at 320 faces). Apply it to the meshes as
+    constructed, before building a binary; it carries through rotation,
+    pulsation and orbits.
+
+    Args:
+        mesh: an icosphere-based mesh (``IcosphereModel`` or ``RocheModel``).
+
+    Returns:
+        The mesh with ``area_correction`` set.
+
+    Raises:
+        ValueError: if the face count is not an icosphere level (``20 * 4**L``).
+    """
+    n_faces = int(mesh.faces.shape[0])
+    level = round(math.log(n_faces / 20, 4)) if n_faces >= 20 else -1
+    if level < 0 or 20 * 4 ** level != n_faces:
+        raise ValueError(f"correct_area_excess needs an icosphere-based mesh (20 * 4**L faces); "
+                         f"this one has {n_faces}.")
+    return mesh._replace(area_correction=_icosphere_area_correction(n_faces))
 
 
 class IcosphereModel(MeshModel):

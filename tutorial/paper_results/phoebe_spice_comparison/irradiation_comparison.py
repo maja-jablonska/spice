@@ -31,8 +31,14 @@ Two layers, each isolating one thing:
     The heated Teff must stay inside the emulator grid, which rules out the
     hot-cool and sdB+dM systems.
 
-Settings shared by both codes: spherical stars (``distortion_method='sphere'``),
-``gravb_bol = 0``, no LTTE, bolometric limb darkening ``logarithmic`` with
+For the ``roche-*`` systems SPICE's light curves use its own
+:class:`~spice.models.roche.RocheModel` (tides, synchronous rotation, von
+Zeipel darkening with the system's ``gravb``), heated each epoch by
+:func:`~spice.models.irradiation.run_heating`, against PHOEBE with
+``distortion_method='roche'`` (blackbody only).
+
+Settings shared by both codes: spherical stars (``distortion_method='sphere'``)
+unless ``roche-*``, ``gravb_bol = 0`` unless the system sets ``gravb``, no LTTE, bolometric limb darkening ``logarithmic`` with
 manual coefficients, ``irrad_frac_refl_bol`` per star (SPICE albedo =
 1 - frac_refl). PHOEBE computes the heating from blackbody bolometric fluxes in
 every case, and so does SPICE (sigma Teff^4), so the two atmosphere suites
@@ -54,7 +60,7 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from binary_atmosphere_comparison import (  # noqa: E402
-    DAYS_TO_YR, build_bundle, configure_atmosphere, spice_binary,
+    DAYS_TO_YR, DEG_TO_RAD, build_bundle, configure_atmosphere, spice_binary,
 )
 from spice_vs_phoebe_atmospheres import EMULATOR_RANGE_A  # noqa: E402
 
@@ -88,13 +94,23 @@ SYSTEMS = {
                       feh=0.0, period=3.0, incl=82.0, ecc=0.5, per0=120.0),
     "ecc-fgk": dict(m1=1.4, q=0.6, r1=1.5, r2=0.8, teff1=7200.0, teff2=4600.0,
                     feh=0.0, period=2.0, incl=80.0, ecc=0.3, per0=50.0),
-    # Tidally distorted (Roche) versions, mesh-level check only: SPICE then
-    # works on PHOEBE's own Roche triangles with true facet normals. P is
-    # shortened so the stars fill ~60-75% of their Roche lobes.
+    # Tidally distorted (Roche) versions. At mesh level SPICE works on PHOEBE's
+    # own Roche triangles; for light curves SPICE builds its own RocheModel.
+    # P is shortened so the primaries fill ~85-90% of their Roche lobes.
     "roche-hot-cool": dict(m1=2.0, q=0.5, r1=1.6, r2=0.9, teff1=10000.0, teff2=5000.0,
                            feh=0.0, period=0.55, incl=80.0, distortion="roche"),
     "roche-twins": dict(m1=1.2, q=1.0, r1=1.3, r2=1.3, teff1=6500.0, teff2=6500.0,
                         feh=0.0, period=0.6, incl=75.0, distortion="roche"),
+    # Gravity darkening and heating together: the Teff that is heated is the
+    # von Zeipel-darkened one (radiative primary 1.0, convective secondary 0.32).
+    "roche-gd-hot-cool": dict(m1=2.0, q=0.5, r1=1.6, r2=0.9, teff1=10000.0, teff2=5000.0,
+                              feh=0.0, period=0.55, incl=80.0, distortion="roche",
+                              gravb=(1.0, 0.32)),
+    # Eccentric Roche: shape, darkening and heating all change around the orbit
+    # (primary fills 82% of its lobe at periastron).
+    "roche-ecc-hot-cool": dict(m1=2.0, q=0.5, r1=1.6, r2=0.9, teff1=10000.0, teff2=5000.0,
+                               feh=0.0, period=0.9, incl=80.0, ecc=0.25, per0=50.0,
+                               distortion="roche", gravb=(1.0, 0.32)),
 }
 ATM_SYSTEMS = ("fgk", "twins", "ecc-fgk")
 
@@ -130,13 +146,20 @@ def mesh_times(b, system):
     return {"periastron": t_peri, "apastron": t_peri + 0.5 * period}
 
 
-def configure_irradiation(b):
+def gravb(system):
+    """Bolometric gravity-darkening exponents (primary, secondary); 0 = none."""
+    g = system.get("gravb", 0.0)
+    return tuple(g) if isinstance(g, (tuple, list)) else (g, g)
+
+
+def configure_irradiation(b, system=None):
     """Bolometric settings that feed the irradiation, applied after configure_atmosphere."""
     law, coeffs = LD_BOL
     b.set_value_all("ld_mode_bol", "manual")
     b.set_value_all("ld_func_bol", law)
     b.set_value_all("ld_coeffs_bol", list(coeffs))
-    b.set_value_all("gravb_bol", 0.0)
+    for comp, g in zip(("primary", "secondary"), gravb(system or {})):
+        b.set_value("gravb_bol", component=comp, value=g)
     for comp, f in FRAC_REFL.items():
         b.set_value("irrad_frac_refl_bol", component=comp, value=f)
 
@@ -157,7 +180,7 @@ def phoebe_meshes(system, n_mesh, t):
     b.add_dataset("lc", compute_times=[t], passband="Johnson:V", dataset="lcprobe")
     b.add_dataset("mesh", compute_times=[t], columns=MESH_COLUMNS, dataset="irrmesh")
     configure_atmosphere(b, "blackbody")
-    configure_irradiation(b)
+    configure_irradiation(b, system)
     out = {}
     for method in ("none",) + METHODS:
         label = f"irr{method}"
@@ -297,7 +320,7 @@ def phoebe_light_curves(system, n_mesh, times, bands, atm):
         b.add_dataset("lc", compute_times=times, passband=band, dataset=_ds(band))
         b.set_value_all("pblum_mode", dataset=_ds(band), value="absolute")
     configure_atmosphere(b, atm)
-    configure_irradiation(b)
+    configure_irradiation(b, system)
     out = {}
     for method in ("none",) + METHODS:
         label = f"lc{method}"
@@ -322,11 +345,14 @@ def spice_light_curves(b0, system, n_mesh, times, filters, wavelengths, emu, vmi
     """
     import jax.numpy as jnp
     from spice.models.binary import evaluate_orbit_at_times
-    from spice.models.irradiation import irradiate_binary
+    from spice.models.irradiation import run_heating
     from spice.spectrum.spectrum import AB_passband_luminosity, simulate_observed_flux
 
-    binary, emulator = spice_binary(b0, n_mesh, emu, system["feh"], vmicro,
-                                    blackbody=emu is None)
+    if system.get("distortion", "sphere") == "roche":
+        binary, emulator = spice_roche_binary(b0, n_mesh, system)
+    else:
+        binary, emulator = spice_binary(b0, n_mesh, emu, system["feh"], vmicro,
+                                        blackbody=emu is None)
     if emu is None:
         teff_index = 0
     else:
@@ -355,7 +381,8 @@ def spice_light_curves(b0, system, n_mesh, times, filters, wavelengths, emu, vmi
             for band, v in flux(b1, b2).items():
                 mags[("none", band)].append(v)
             for method in METHODS:
-                h1, h2 = irradiate_binary(b1, b2, teff_index, reflection=method, **irr_kwargs)
+                h1, h2 = run_heating(b1, b2, teff_index1=teff_index, teff_index2=teff_index,
+                                     reflection=method, **irr_kwargs)
                 t_max[method].append(float(max(h1.parameters[:, teff_index].max(),
                                                h2.parameters[:, teff_index].max())))
                 for band, v in flux(h1, h2).items():
@@ -363,6 +390,41 @@ def spice_light_curves(b0, system, n_mesh, times, filters, wavelengths, emu, vmi
         print(f"  SPICE  epochs {min(s + 13, len(times))}/{len(times)} "
               f"{time.time() - t0:7.1f} s", flush=True)
     return {k: np.array(v) for k, v in mags.items()}, {k: float(max(v)) for k, v in t_max.items()}
+
+
+def spice_roche_binary(b, n_mesh, system):
+    """SPICE RocheModel pair (Planck), read out of the PHOEBE bundle like ``spice_binary``."""
+    import jax.numpy as jnp
+    from spice.models import RocheModel
+    from spice.models.binary import Binary, add_orbit
+    from spice.models.mesh_view import get_mesh_view
+    from spice.spectrum.blackbody import Blackbody
+
+    emulator = Blackbody()
+    names = list(emulator.parameter_names)
+    value = lambda q: b.get_parameter(q).value
+    period = value("period@binary@component") * DAYS_TO_YR
+    m1, m2 = value("mass@primary@component"), value("mass@secondary@component")
+    g1, g2 = gravb(system)
+
+    def body(mass, other, comp, g):
+        m = RocheModel.construct(n_mesh, value(f"requiv@{comp}@component"), mass, other,
+                                 [value(f"teff@{comp}@component")], names, period=period,
+                                 syncpar=value(f"syncpar@{comp}@component"),
+                                 gravity_darkening=g, teff_index=0)
+        return get_mesh_view(m, jnp.array([0.0, 0.0, -1.0]))
+
+    binary = Binary.from_bodies(body(m1, m2, "primary", g1), body(m2, m1, "secondary", g2))
+    binary = add_orbit(
+        binary, P=period, ecc=value("ecc@binary@component"), T=0.0,
+        i=jnp.deg2rad(value("incl@binary@component")),
+        omega=value("per0@binary@component") * DEG_TO_RAD,
+        Omega=value("long_an@binary@component") * DEG_TO_RAD,
+        vgamma=value("vgamma"),
+        reference_time=value("t0_ref@binary@component") * DAYS_TO_YR,
+        mean_anomaly=value("mean_anom@binary@component") * DEG_TO_RAD,
+        orbit_resolution_points=20000)
+    return binary, emulator
 
 
 def run_lc(args):
@@ -384,8 +446,8 @@ def run_lc(args):
     results = {}
     for name in args.systems:
         system = SYSTEMS[name]
-        if system.get("distortion", "sphere") != "sphere":
-            raise SystemExit(f"{name}: light curves need SPICE icospheres; Roche systems are mesh-level only")
+        if system.get("distortion", "sphere") == "roche" and not blackbody:
+            raise SystemExit(f"{name}: Roche light curves are blackbody-only")
         if not blackbody and name not in ATM_SYSTEMS:
             raise SystemExit(f"{name} leaves the emulator grid when heated; use {ATM_SYSTEMS}")
         print(f"\n=== lc {name} n={args.lc_mesh} atm={args.atm} ===", flush=True)
