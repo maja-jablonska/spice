@@ -49,9 +49,15 @@ DEFAULT_MAX_PULSATION_MODE_PARAMETER = 5
 DEFAULT_FOURIER_ORDER = 5
 
 
-def create_harmonics_params(n: int):
+def create_harmonics_params(n: int, max_modes: Optional[int] = None):
+    """(m, l) of each pulsation slot: an n x n grid, ``m + n * l``, plus extra slots
+    (initially (0, 0), unused) up to ``max_modes``. Extra slots hold modes that share
+    (l, m) with another mode but have a different period (overtones)."""
     x, y = jnp.meshgrid(jnp.arange(0, n, dtype=_float_dtype()), jnp.arange(0, n, dtype=_float_dtype()))
-    return jnp.vstack([x.ravel(), y.ravel()]).T
+    grid = jnp.vstack([x.ravel(), y.ravel()]).T
+    if max_modes is not None and max_modes > n * n:
+        grid = jnp.vstack([grid, jnp.zeros((max_modes - n * n, 2), dtype=grid.dtype)])
+    return grid
 
 
 def calculate_log_gs(mass: float, d_centers: ArrayLike, rot_velocities: ArrayLike = 0.0):
@@ -447,7 +453,8 @@ class IcosphereModel(MeshModel):
                   max_pulsation_mode: int = DEFAULT_MAX_PULSATION_MODE_PARAMETER,
                   max_fourier_order: int = DEFAULT_FOURIER_ORDER,
                   override_log_g: bool = False,
-                  log_g_index: Optional[int] = None) -> "IcosphereModel":
+                  log_g_index: Optional[int] = None,
+                  max_modes: Optional[int] = None) -> "IcosphereModel":
         """
         Constructs an IcosphereModel with specified stellar and mesh properties.
 
@@ -469,6 +476,9 @@ class IcosphereModel(MeshModel):
             parameter_names (List[str]): Names of the parameters, used for identifying log g parameter.
             max_pulsation_mode (int, optional): Maximum pulsation mode for the model. Defaults to a predefined value.
             max_fourier_order (int, optional): Maximum order of Fourier series for pulsation calculation. Defaults to a predefined value.
+            max_modes (int, optional): Number of pulsation-mode slots; at least (and by default)
+                ``max_pulsation_mode**2``. Raise it to hold more modes, e.g. several periods
+                (overtones) for the same (l, m).
             override_log_g (bool, optional): If False (the default), SPICE computes log g per element from the model's
                 mass and per-element radius, overwriting any log g value passed in parameters. Set to True to keep
                 explicitly passed log g values as-is; a warning is issued. This choice is retained across
@@ -540,7 +550,7 @@ class IcosphereModel(MeshModel):
             elif log_g_index is not None:
                 parameters = parameters.at[:, log_g_index].set(calculate_log_gs(mass, centers))
 
-            harmonics_params = create_harmonics_params(max_pulsation_mode)
+            harmonics_params = create_harmonics_params(max_pulsation_mode, max_modes)
 
             if len(parameter_names) != parameters.shape[1]:
                 raise ValueError("parameter_names must have the same length as the number of parameters.")

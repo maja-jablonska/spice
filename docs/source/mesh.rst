@@ -322,6 +322,24 @@ entry per mode (``None`` keeps that mode standing):
 For line-profile variations produced by these modes, see
 :ref:`nonradial-lpv`.
 
+Modes may share :math:`(\ell, m)` if their periods differ; the displacement is
+the sum over all modes. For example, the fundamental and first-overtone radial
+modes of a double-mode Cepheid:
+
+.. code-block:: python
+
+    double_mode = add_pulsations(
+        star,
+        m_orders=jnp.array([0, 0]),
+        l_degrees=jnp.array([0, 0]),
+        periods=jnp.array([3.0, 2.1]),          # P1 / P0 = 0.70
+        fourier_series_parameters=jnp.stack([radial, 0.4 * radial]),
+    )
+
+Adding a mode with the same :math:`(\ell, m)` and period as one already on the
+mesh replaces it. A mesh has ``max_pulsation_mode**2`` mode slots by default;
+pass ``max_modes`` to the constructor for more.
+
 .. _pulsation-teff:
 
 Temperature changes

@@ -476,7 +476,8 @@ class RocheModel(MeshModel):
                   max_pulsation_mode: int = DEFAULT_MAX_PULSATION_MODE_PARAMETER,
                   max_fourier_order: int = DEFAULT_FOURIER_ORDER,
                   override_log_g: bool = False,
-                  log_g_index: Optional[int] = None) -> "RocheModel":
+                  log_g_index: Optional[int] = None,
+                  max_modes: Optional[int] = None) -> "RocheModel":
         """Mesh a star on its Roche equipotential.
 
         Args:
@@ -502,7 +503,8 @@ class RocheModel(MeshModel):
                 (no gravity darkening, no re-darkening along eccentric orbits), like
                 ``override_log_g``. Use it to fit a Teff map directly or to impose
                 your own temperature distribution.
-            max_pulsation_mode, max_fourier_order: As in :meth:`IcosphereModel.construct`.
+            max_pulsation_mode, max_fourier_order, max_modes: As in
+                :meth:`IcosphereModel.construct`.
             override_log_g: Keep the log g values passed in ``parameters``.
             log_g_index: Index of the log g column if no name matches.
 
@@ -584,7 +586,7 @@ class RocheModel(MeshModel):
                 jnp.asarray(-1.0 if teff_index is None else float(teff_index), dtype=dtype),
             ]).astype(dtype)
             body_frame = jnp.eye(3, dtype=dtype)
-            harmonics_params = create_harmonics_params(max_pulsation_mode)
+            harmonics_params = create_harmonics_params(max_pulsation_mode, max_modes)
 
             model = MeshModel.__new__(
                 cls, 0., requiv, mass,
