@@ -44,14 +44,18 @@ heating never compounds:
 
 .. code-block:: python
 
+    import numpy as np
     from spice.models import IcosphereModel, Binary, IrradiationSettings, EDDINGTON_LD
     from spice.models.binary import add_orbit, evaluate_orbit_at_times
+    from spice.models.mesh_view import get_mesh_view
 
+    los = np.array([0.0, 0.0, -1.0])
+    times = np.linspace(0.0, 0.1167 / 365.25, 8)
     sdb = get_mesh_view(IcosphereModel.construct(1280, 0.18, 0.48, [28000.0], ["Teff"]), los)
     dm = get_mesh_view(IcosphereModel.construct(1280, 0.18, 0.14, [3000.0], ["Teff"]), los)
     binary = add_orbit(Binary.from_bodies(sdb, dm), P=0.1167 / 365.25, ecc=0.0, T=0.0,
                        i=np.deg2rad(80.9), omega=0.0, Omega=0.0, mean_anomaly=0.0,
-                       reference_time=0.0, vgamma=0.0)
+                       reference_time=0.0, vgamma=0.0, orbit_resolution_points=257)
 
     settings = IrradiationSettings(
         teff_index1=0,                    # Teff column (of both bodies unless teff_index2)

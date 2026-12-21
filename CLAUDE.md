@@ -9,18 +9,15 @@ SPICE (`stellar-spice` on PyPI) is a JAX-based library for synthesizing spectra 
 ## Common commands
 
 ```bash
-# Editable install for development (use ".[dev,phoebe,huggingface]" for all extras)
-pip install -e ".[dev]"
+# Editable install for development (uv creates .venv from uv.lock)
+uv sync
+# Optional extras: uv sync --extra phoebe --extra huggingface --extra aemu --extra grid
+# NVIDIA GPU (Linux only, pick one): uv sync --extra cuda12   or   --extra cuda13
+# Default uv sync / pip install is CPU JAX. Verify with: python -c "import jax; print(jax.devices())"
+# pip fallback: pip install -e ".[dev]"
 
 # Run the full test suite (uses src-layout via pyproject pythonpath setting)
-pytest
-
-# A single file or a single test
-pytest tests/test_lazy_zarr_interpolator.py
-pytest tests/test_models/test_binary.py::test_name
-
-# Build a wheel/sdist (release flow is in .github/workflows/release.yml)
-python -m build
+uv run pytest
 ```
 
 There is no configured linter/formatter; don't introduce one without asking. Tests discover both `test_*.py` files and pytest-BDD-style `Test*`/`Describe*` classes with `test_`/`it_`/`and_`/`but_`/`they_` methods (see `[tool.pytest.ini_options]`).
@@ -32,15 +29,12 @@ There is no configured linter/formatter; don't introduce one without asking. Tes
 Every top-level subpackage (`spice`, `spice.models`, `spice.spectrum`) uses a module-level `__getattr__` to defer heavy imports (JAX, flax, phoebe) until the symbol is actually accessed. When adding a new public symbol, register it in the parent package's `__init__.py` `_lazy_imports` map — don't add eager `from .foo import Bar` lines.
 
 - `spice.models` — stellar surface models. Central type is `MeshModel` (`models/mesh_model.py`), a `NamedTuple` subclass registered as a JAX pytree so mesh operations can be jit/vmap'd. State is updated **functionally** via `_replace` / the helpers in `mesh_transform.py`; never mutate a model in place. `Binary` (`models/binary.py`) composes two `Model`s with Keplerian orbit state plus occlusion neighbor indices.
-- `spice.spectrum` — spectral synthesis. `SpectrumEmulator` is the abstract interface (see `spectrum_emulator.py`); concrete implementations include `Blackbody` (`blackbody.py`), `GaussianLineEmulator`, `PhysicalLineEmulator`, and the zarr-backed grid interpolators in `lazy_zarr_interpolator.py` (`LazyZarrInterpolator`, `IntensityLazyZarrInterpolator`, `FluxLazyZarrInterpolator`, with `GridIndex` / `SparseGridIndex` for axis lookup). The main entry point is `simulate_observed_flux(intensity_fn, mesh_model, wavelengths)` in `spectrum.py`, which chunks over surface elements with `jax.checkpoint`. Filter/passband code lives in `filter.py`, with data in `spectrum/filter_data/` (packaged via `tool.setuptools.package-data`).
-- `spice.geometry` — Sutherland–Hodgman polygon clipping and cast-area utilities used for occlusion/projection.
-- `spice.plots` — matplotlib-based helpers for meshes and pulsation modes.
-- `spice.utils` — Fourier fitting (used to parameterize pulsation time dependence), logging, parameter handling, warnings.
+- `spice.spectrum` — spectral synthesis. `SpectrumEmulator` is the abstract interface (see `spectrum_emulator.py`). The main entry point is `simulate_observed_flux(intensity_fn, mesh_model, wavelengths)` in `spectrum.py`, which chunks over surface elements with `jax.checkpoint`.
 
 ### JAX conventions
 
 - `spice/__init__.py` forces `JAX_PLATFORMS=cpu` on macOS unless the user sets it explicitly — the Metal backend is slow/broken for this workload. Don't remove this unless you're sure.
-- Tests opt into 64-bit precision via `jax_config.update("jax_enable_x64", True)` in `tests/conftest.py`. Model code reads `_float_dtype()` helpers to stay consistent with the x64 flag.
+- Tests opt into 64-bit precision via `jax_config.update("jax_enable_x64", True)` in `tests/conftest.py`. Model code reads `float_dtype()` (imported internally as `_float_dtype`) and `wavelength_dtype()` to stay consistent with the x64 flag.
 - `conftest.py` also monkey-patches `np.asarray` (for old NumPy `copy=` signature) and `jax_core.ShapedArray.update` (for pickle compatibility with newer JAX metadata). These are load-bearing for the test fixtures in `tests/test_models/data/` — leave them alone unless you're removing the pickles too.
 
 ### Optional PHOEBE integration

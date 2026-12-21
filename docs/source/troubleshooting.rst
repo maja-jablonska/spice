@@ -9,6 +9,14 @@ NumPy >=2.0,<3. A NumPy 1.26 pin inherited from an older environment cannot
 satisfy those requirements. Follow :doc:`installation` to create a fresh
 environment, install the checkout, and run ``python -m pip check``.
 
+JAX itself is a frequent source of install trouble. ``jax`` and ``jaxlib``
+must be the same version. The default SPICE install is CPU JAX; an NVIDIA
+GPU needs the ``cuda12`` or ``cuda13`` extra on Linux. After installing,
+print ``jax.devices()``: ``CpuDevice`` after a CUDA install means the GPU
+plugin did not load. On macOS, SPICE forces the CPU backend. Recreate the
+environment if conda JAX, pip JAX, and a CUDA plugin have been mixed.
+Details and the driver / GPU requirements are on :doc:`installation`.
+
 Precision and wavelength grids
 ------------------------------
 
@@ -21,6 +29,15 @@ meshes and wavelength arrays when calculations need it:
     jax.config.update('jax_enable_x64', True)
 
 Alternatively, set ``JAX_ENABLE_X64=1`` before starting Python.
+
+Wavelength-conditioned aemu bundles need that float64 mode for wavelengths.
+Hybrid precision stays off unless the default device cannot run float64, or
+you opt in with ``enable_hybrid_precision()``. A Mac GPU that is merely
+visible does not turn it on. Apple GPUs cannot run float64, so the Mac GPU
+path keeps wavelengths in float64 while the mesh stays float32. Set
+``JAX_PLATFORMS=cpu,mtl`` before importing SPICE so the CPU can hold the
+float64 wavelength work, and the float64 spherical-harmonic, occlusion,
+irradiation, swarm, and orbit work when a mesh is on the Mac GPU.
 
 Unexpected magnitudes or luminosities
 -------------------------------------

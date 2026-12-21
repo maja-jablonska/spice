@@ -66,16 +66,21 @@ def calculate_log_gs(mass: float, d_centers: ArrayLike, rot_velocities: ArrayLik
     Returns:
         log10(g) per mesh element, with g in cm/s^2.
     """
-    return _log_g_from_squared_speeds(mass, d_centers, jnp.square(jnp.asarray(rot_velocities)))
+    speeds = jnp.asarray(rot_velocities, dtype=d_centers.dtype)
+    return _log_g_from_squared_speeds(mass, d_centers, jnp.square(speeds))
 
 
 def _log_g_from_squared_speeds(mass, d_centers, squared_speeds):
     # Use squared speeds directly so gradients remain finite at zero rotation.
     # g in m/s^2 (d_centers in solar radii, mass in solar masses; 274.20011... = GM_sun/R_sun^2)
+    dtype = d_centers.dtype
     r = jnp.linalg.norm(d_centers, axis=1)
-    g_mks = (274.20011165737316 * mass / jnp.power(r, 2)) - squared_speeds * 1e6 / (695700000.0 * r)
+    mass = jnp.asarray(mass, dtype=dtype)
+    g_mks = (jnp.asarray(274.20011165737316, dtype=dtype) * mass / jnp.power(r, 2)) - (
+        squared_speeds * jnp.asarray(1e6, dtype=dtype) / (jnp.asarray(695700000.0, dtype=dtype) * r)
+    )
     # Return log10(g) in cgs (cm/s^2), the standard astronomical convention.
-    return jnp.log10(g_mks * 100.0)
+    return jnp.log10(g_mks * jnp.asarray(100.0, dtype=dtype))
 
 
 def _mesh_volume(vertices: Float[Array, "n_vertices 3"],
@@ -85,7 +90,7 @@ def _mesh_volume(vertices: Float[Array, "n_vertices 3"],
         "ij,ij->i",
         triangles[:, 0, :],
         jnp.cross(triangles[:, 1, :], triangles[:, 2, :])
-    ) / 6.0
+    ) / jnp.asarray(6.0, dtype=vertices.dtype)
     return jnp.abs(jnp.sum(signed_tetrahedra_volumes))
 
 
@@ -108,6 +113,19 @@ MeshModelNamedTuple = namedtuple("MeshModel",
                                   "pulsation_teff_index", "teff_pulsation_factor"],
                                  defaults=(False, None, None, None, None, 1.0, None,
                                            None, None, None, None))
+
+
+_MESH_SCALAR_FIELDS = ("radius", "mass", "rotation_velocity", "orbital_velocity")
+
+
+def _as_mesh_scalar(value, dtype):
+    """Keep mesh scalars in the mesh dtype.
+
+    Under x64, a Python float stored on the mesh becomes float64 when the
+    mesh is passed through ``jit``. Casting that float64 value to float32 on
+    a Mac GPU fails, because Apple GPUs have no float64.
+    """
+    return jnp.asarray(value, dtype=dtype)
 
 
 class MeshModel(Model, MeshModelNamedTuple):
@@ -133,9 +151,10 @@ class MeshModel(Model, MeshModelNamedTuple):
     # Stellar properties
     center: Float[Array, "3"]
 
-    # Solar radii
+    # Solar radii. Stored as a 0-d array in the mesh dtype so jit does not
+    # promote a Python float. Host code can use ``float(mesh.radius)``.
     radius: float
-    # Solar masses
+    # Solar masses. Same 0-d array convention as :attr:`radius`.
     mass: float
 
     # Mesh properties
@@ -230,6 +249,35 @@ class MeshModel(Model, MeshModelNamedTuple):
     pulsation_teff_index: Optional[int]
     teff_pulsation_factor: Optional[Float[Array, "n_mesh_elements"]]
 
+    def __new__(cls, *args, **kwargs):
+        names = MeshModelNamedTuple._fields
+        bound = dict(MeshModelNamedTuple._field_defaults)
+        if len(args) > len(names):
+            raise TypeError(f"MeshModel expected at most {len(names)} arguments, got {len(args)}")
+        for name, value in zip(names, args):
+            bound[name] = value
+        bound.update(kwargs)
+        missing = [name for name in names if name not in bound]
+        if missing:
+            raise TypeError(f"MeshModel missing fields: {missing}")
+        dtype = getattr(bound["d_centers"], "dtype", _float_dtype())
+        for name in _MESH_SCALAR_FIELDS:
+            value = bound[name]
+            # JAX tree_map rebuilds the tuple from transformed leaves. A mapped
+            # scalar can arrive as a Python list; leave that structure alone.
+            if isinstance(value, (list, tuple)):
+                continue
+            bound[name] = _as_mesh_scalar(value, dtype)
+        return tuple.__new__(cls, tuple(bound[name] for name in names))
+
+    def _replace(self, **kwargs):
+        centers = kwargs.get("d_centers", self.d_centers)
+        dtype = getattr(centers, "dtype", _float_dtype())
+        for name in _MESH_SCALAR_FIELDS:
+            if name in kwargs:
+                kwargs[name] = _as_mesh_scalar(kwargs[name], dtype)
+        return super()._replace(**kwargs)
+
     @property
     def areas(self) -> Float[Array, "n_mesh_elements"]:
         """Surface areas divided by the reference stellar radius squared.
@@ -244,11 +292,12 @@ class MeshModel(Model, MeshModelNamedTuple):
     @property
     def log_gs(self) -> Float[Array, "n_mesh_elements"]:
         """log10 surface gravity per element in cgs, including rotational reduction."""
-        return _log_g_from_squared_speeds(
+        log_g = _log_g_from_squared_speeds(
             self.mass,
             self.centers - self.center,
-            jnp.sum(jnp.square(self.rotation_velocities), axis=1)
+            jnp.sum(jnp.square(self.rotation_velocities.astype(self.d_centers.dtype)), axis=1)
         )
+        return log_g.astype(self.d_centers.dtype)
 
     @property
     def vertices(self) -> Float[Array, "n_vertices 3"]:
@@ -333,8 +382,9 @@ class MeshModel(Model, MeshModelNamedTuple):
         Includes :attr:`area_correction` (see :func:`correct_area_excess`);
         :attr:`cast_areas` and ``occluded_areas`` are the raw facet geometry.
         """
+        zero = jnp.asarray(0.0, dtype=self.cast_areas.dtype)
         return jnp.expand_dims(self.area_correction, -1) * jnp.where(
-            self.mus > 0, self.cast_areas - jnp.nan_to_num(self.occluded_areas, 0.), 0.)
+            self.mus > 0, self.cast_areas - jnp.nan_to_num(self.occluded_areas, zero), zero)
 
 
 @functools.lru_cache(maxsize=None)
@@ -440,18 +490,24 @@ class IcosphereModel(MeshModel):
             # Cached meshes may have been created in float32. Normalize their
             # arrays to the active JAX precision so derived operations agree
             # on dtype regardless of how the cache was written.
-            vertices = jnp.asarray(vertices, dtype=_float_dtype())
-            areas = jnp.asarray(areas, dtype=_float_dtype())
-            centers = jnp.asarray(centers, dtype=_float_dtype())
-            vertices = vertices * radius
-            centers = centers * radius
+            dtype = _float_dtype()
+            vertices = jnp.asarray(vertices, dtype=dtype)
+            areas = jnp.asarray(areas, dtype=dtype)
+            centers = jnp.asarray(centers, dtype=dtype)
+            radius_arr = jnp.asarray(radius, dtype=dtype)
+            vertices = vertices * radius_arr
+            centers = centers * radius_arr
 
             mesh_volume = _mesh_volume(vertices, faces)
-            target_sphere_volume = (4.0 / 3.0) * jnp.pi * jnp.power(radius, 3)
+            target_sphere_volume = (
+                jnp.asarray(4.0 / 3.0, dtype=dtype)
+                * jnp.asarray(jnp.pi, dtype=dtype)
+                * jnp.power(radius_arr, 3)
+            )
             volume_scale = jnp.where(
-                mesh_volume > 0,
-                jnp.power(target_sphere_volume / mesh_volume, 1.0 / 3.0),
-                1.0
+                mesh_volume > jnp.asarray(0.0, dtype=dtype),
+                jnp.power(target_sphere_volume / mesh_volume, jnp.asarray(1.0 / 3.0, dtype=dtype)),
+                jnp.asarray(1.0, dtype=dtype),
             )
             vertices = vertices * volume_scale
             centers = centers * volume_scale
@@ -459,7 +515,11 @@ class IcosphereModel(MeshModel):
             # Face centroids sit slightly inside the mesh; project them back to the
             # requested stellar radius so center-based physics uses the model radius.
             center_norms = jnp.linalg.norm(centers, axis=1, keepdims=True)
-            centers = centers * jnp.where(center_norms > 0.0, radius / center_norms, 1.0)
+            centers = centers * jnp.where(
+                center_norms > jnp.asarray(0.0, dtype=dtype),
+                radius_arr / center_norms,
+                jnp.asarray(1.0, dtype=dtype),
+            )
 
             parameters = jnp.atleast_1d(jnp.asarray(parameters, dtype=_float_dtype()))
             if len(parameters.shape) == 1:
@@ -485,10 +545,11 @@ class IcosphereModel(MeshModel):
             if len(parameter_names) != parameters.shape[1]:
                 raise ValueError("parameter_names must have the same length as the number of parameters.")
 
+            nan = jnp.asarray(jnp.nan, dtype=dtype)
             model = MeshModel.__new__(cls,
-                                     0.,
-                                     radius,
-                                     mass,
+                                     jnp.zeros(3, dtype=dtype),
+                                     _as_mesh_scalar(radius, dtype),
+                                     _as_mesh_scalar(mass, dtype),
                                      d_vertices=vertices,
                                      faces=faces,
                                      d_centers=centers,
@@ -496,27 +557,27 @@ class IcosphereModel(MeshModel):
                                      parameters=parameters,
                                      log_g_index=log_g_index,
                                      override_log_g=override_log_g,
-                                     rotation_velocities=jnp.zeros_like(centers, dtype=_float_dtype()),
-                                     vertices_pulsation_offsets=jnp.zeros_like(vertices, dtype=_float_dtype()),
-                                     center_pulsation_offsets=jnp.zeros_like(centers, dtype=_float_dtype()),
-                                     area_pulsation_offsets=jnp.zeros_like(areas, dtype=_float_dtype()),
-                                     pulsation_velocities=jnp.zeros_like(centers, dtype=_float_dtype()),
+                                     rotation_velocities=jnp.zeros_like(centers, dtype=dtype),
+                                     vertices_pulsation_offsets=jnp.zeros_like(vertices, dtype=dtype),
+                                     center_pulsation_offsets=jnp.zeros_like(centers, dtype=dtype),
+                                     area_pulsation_offsets=jnp.zeros_like(areas, dtype=dtype),
+                                     pulsation_velocities=jnp.zeros_like(centers, dtype=dtype),
                                      rotation_axis=_default_rotation_axis(),
                                      rotation_matrix=_no_rotation_matrix(),
                                      rotation_matrix_prim=_no_rotation_matrix(),
                                      axis_radii=calculate_axis_radii(centers, _default_rotation_axis()),
-                                     rotation_velocity=0.,
-                                     orbital_velocity=0.,
-                                     occluded_areas=jnp.zeros_like(areas, dtype=_float_dtype()),
+                                     rotation_velocity=_as_mesh_scalar(0.0, dtype),
+                                     orbital_velocity=_as_mesh_scalar(0.0, dtype),
+                                     occluded_areas=jnp.zeros_like(areas, dtype=dtype),
                                      los_vector=_default_los_vector(),
                                      max_pulsation_mode=max_pulsation_mode,
                                      max_fourier_order=max_fourier_order,
                                      spherical_harmonics_parameters=harmonics_params,
-                                     pulsation_periods=jnp.nan * jnp.ones(harmonics_params.shape[0], dtype=_float_dtype()),
+                                     pulsation_periods=nan * jnp.ones(harmonics_params.shape[0], dtype=dtype),
                                      # Shape: (n_puls_orders, 3, max_fourier_order, 2)
                                      # 3 components: [radial, spheroidal, toroidal] VSH amplitudes
-                                     fourier_series_parameters=jnp.nan * jnp.ones(
-                                         (harmonics_params.shape[0], 3, max_fourier_order, 2), dtype=_float_dtype()),
+                                     fourier_series_parameters=nan * jnp.ones(
+                                         (harmonics_params.shape[0], 3, max_fourier_order, 2), dtype=dtype),
                                      pulsation_axes=_default_rotation_axis().reshape((1, 3)).repeat(harmonics_params.shape[0], axis=0),
                                      pulsation_angles=jnp.zeros((harmonics_params.shape[0], 1), dtype=_float_dtype()),
                                      pulsation_travelling=jnp.zeros(harmonics_params.shape[0], dtype=_float_dtype()))

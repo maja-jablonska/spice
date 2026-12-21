@@ -57,6 +57,36 @@ _EPS = 1e-30
 _BAND_EDGE_EPS = 1000.0
 
 
+def _concrete_scalar(value):
+    """Return a Python float when ``value`` is concrete, else ``None``."""
+    array = jnp.asarray(value)
+    if isinstance(array, jax.core.Tracer):
+        return None
+    return float(array)
+
+
+def _require_unit_interval(name, value):
+    scalar = _concrete_scalar(value)
+    if scalar is None:
+        return
+    if scalar < 0.0 or scalar > 1.0:
+        raise ValueError(f"{name} must be in [0, 1], got {scalar}")
+
+
+def _require_albedo(albedo):
+    _require_unit_interval("albedo", albedo)
+
+
+def _cpu_offload(fn):
+    """Run a public heating kernel on the CPU when the mesh cannot hold float64."""
+    def wrapped(*args, **kwargs):
+        from spice.utils.dtypes import call_with_cpu_float64
+        return call_with_cpu_float64(fn, *args, **kwargs)
+    wrapped.__name__ = getattr(fn, "__name__", "wrapped")
+    wrapped.__doc__ = fn.__doc__
+    return wrapped
+
+
 NORMALS = ("auto", "radial", "geometric")
 
 
@@ -70,16 +100,19 @@ def _face_geometry(triangles: Float[Array, "n 3 3"], centers: Float[Array, "n 3"
     Oriented outward with respect to the area-weighted centroid of the body, so
     vertex winding does not matter (PHOEBE and SPICE wind differently).
     """
+    dtype = triangles.dtype
+    eps = jnp.asarray(1e-30, dtype=dtype)
     cross = jnp.cross(triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0])
     norm = jnp.linalg.norm(cross, axis=1)
-    normals = cross / (norm[:, None] + 1e-30)
-    areas = 0.5 * norm
-    body_center = jnp.sum(centers * areas[:, None], axis=0) / (jnp.sum(areas) + 1e-30)
-    sign = jnp.where(jnp.sum((centers - body_center) * normals, axis=1) < 0, -1.0, 1.0)
+    normals = cross / (norm[:, None] + eps)
+    areas = jnp.asarray(0.5, dtype=dtype) * norm
+    body_center = jnp.sum(centers * areas[:, None], axis=0) / (jnp.sum(areas) + eps)
+    sign = jnp.where(jnp.sum((centers - body_center) * normals, axis=1) < 0,
+                     jnp.asarray(-1.0, dtype=dtype), jnp.asarray(1.0, dtype=dtype))
     return normals * sign[:, None], areas
 
 
-def mesh_normals(mesh, normals: str = "auto") -> Float[Array, "n_mesh_elements 3"]:
+def _mesh_normals(mesh, normals: str = "auto") -> Float[Array, "n_mesh_elements 3"]:
     """Outward unit normal of each element.
 
     Args:
@@ -98,7 +131,18 @@ def mesh_normals(mesh, normals: str = "auto") -> Float[Array, "n_mesh_elements 3
             normals == "auto" and getattr(mesh, "roche_parameters", None) is not None):
         return _face_geometry(mesh.mesh_elements, mesh.centers)[0]
     d = mesh.d_centers + mesh.center_pulsation_offsets
-    return d / (jnp.linalg.norm(d, axis=1, keepdims=True) + 1e-12)
+    eps = jnp.asarray(1e-12, dtype=d.dtype)
+    return d / (jnp.linalg.norm(d, axis=1, keepdims=True) + eps)
+
+
+def mesh_normals(mesh, normals: str = "auto") -> Float[Array, "n_mesh_elements 3"]:
+    """Outward unit normal of each element.
+
+    See :func:`_mesh_normals`. Host wrapper: float64 work runs on the CPU when
+    the mesh sits on a device that cannot run float64.
+    """
+    from spice.utils.dtypes import call_with_cpu_float64
+    return call_with_cpu_float64(_mesh_normals, mesh, normals)
 
 
 def mesh_physical_areas(mesh) -> Float[Array, "n_mesh_elements"]:
@@ -319,10 +363,14 @@ def incident_flux_from_point_source(target_points: Float[Array, "n_targets 3"],
         Incident flux per target [erg/s/cm^2].
     """
     source_position = jnp.asarray(source_position)
+    dtype = target_points.dtype
+    eps = jnp.asarray(_EPS, dtype=dtype)
     r = source_position - target_points
     d2 = jnp.sum(r * r, axis=1)
-    cos_t = jnp.clip(jnp.sum(r * target_normals, axis=1) / jnp.sqrt(d2 + _EPS), 0.0, None)
-    flux = source_luminosity * cos_t / (4.0 * jnp.pi * (d2 + _EPS) * SOLAR_RAD_CM ** 2)
+    cos_t = jnp.clip(jnp.sum(r * target_normals, axis=1) / jnp.sqrt(d2 + eps), 0.0, None)
+    flux = source_luminosity * cos_t / (
+        jnp.asarray(4.0 * jnp.pi, dtype=dtype) * (d2 + eps) * jnp.asarray(SOLAR_RAD_CM ** 2, dtype=dtype)
+    )
     if occluder_centers is not None:
         # Same test as for emitters, with the roles of the single point and the
         # many targets swapped (the segment is symmetric).
@@ -335,14 +383,17 @@ def incident_flux_from_point_source(target_points: Float[Array, "n_targets 3"],
 
 def mesh_radiosities(mesh, teff_index: int) -> Float[Array, "n_mesh_elements"]:
     """Bolometric surface flux ``sigma * Teff**4`` of each element [erg/s/cm^2]."""
-    return SIGMA_SB_CGS * jnp.power(mesh.parameters[:, teff_index], 4)
+    teff = mesh.parameters[:, teff_index]
+    return jnp.asarray(SIGMA_SB_CGS, dtype=teff.dtype) * jnp.power(teff, 4)
 
 
 def heated_temperatures(temperatures: Float[Array, "n"],
                         incident_flux: Float[Array, "n"],
                         albedo: float = 0.0) -> Float[Array, "n"]:
     """``(T**4 + (1 - albedo) F_inc / sigma) ** (1/4)`` [K]."""
-    return jnp.power(jnp.power(temperatures, 4) + (1.0 - albedo) * incident_flux / SIGMA_SB_CGS, 0.25)
+    _require_albedo(albedo)
+    sigma = jnp.asarray(SIGMA_SB_CGS, dtype=temperatures.dtype)
+    return jnp.power(jnp.power(temperatures, 4) + (1.0 - albedo) * incident_flux / sigma, 0.25)
 
 
 def _set_teff(mesh, teff_index, teff):
@@ -376,6 +427,7 @@ def apply_incident_flux(mesh,
     return _set_teff(mesh, teff_index, heated_temperatures(t, incident_flux, albedo))
 
 
+@_cpu_offload
 def irradiate_by_point_source(mesh,
                               source_position: Float[Array, "3"],
                               source_luminosity: float,
@@ -394,12 +446,13 @@ def irradiate_by_point_source(mesh,
         occluder_centers, occluder_radii: Optional spheres that cast shadows.
         normals: See :func:`mesh_normals`.
     """
-    flux = incident_flux_from_point_source(mesh.centers, mesh_normals(mesh, normals),
+    flux = incident_flux_from_point_source(mesh.centers, _mesh_normals(mesh, normals),
                                            jnp.asarray(source_position), source_luminosity,
                                            occluder_centers, occluder_radii)
     return apply_incident_flux(mesh, flux, teff_index, albedo)
 
 
+@_cpu_offload
 def irradiate_by_emitters(mesh,
                           emitter_points: Float[Array, "n_emitters 3"],
                           emitter_normals: Float[Array, "n_emitters 3"],
@@ -414,13 +467,14 @@ def irradiate_by_emitters(mesh,
                           occluder_radii: Optional[Float[Array, "n_occluders"]] = None,
                           normals: str = "auto"):
     """Heat ``mesh`` with flat emitters; see :func:`incident_flux_from_emitters`."""
-    flux = incident_flux_from_emitters(mesh.centers, mesh_normals(mesh, normals), emitter_points,
+    flux = incident_flux_from_emitters(mesh.centers, _mesh_normals(mesh, normals), emitter_points,
                                        emitter_normals, emitter_areas, emitter_radiosities,
                                        batch_size=batch_size, ld_law=ld_law, ld_coeffs=ld_coeffs,
                                        occluder_centers=occluder_centers, occluder_radii=occluder_radii)
     return apply_incident_flux(mesh, flux, teff_index, albedo)
 
 
+@_cpu_offload
 def irradiate_by_mesh(mesh,
                       source,
                       teff_index: int,
@@ -450,7 +504,7 @@ def irradiate_by_mesh(mesh,
         normals: See :func:`mesh_normals` (applies to both meshes).
     """
     source_teff_index = teff_index if source_teff_index is None else source_teff_index
-    return irradiate_by_emitters(mesh, source.centers, mesh_normals(source, normals),
+    return irradiate_by_emitters(mesh, source.centers, _mesh_normals(source, normals),
                                  mesh_physical_areas(source),
                                  mesh_radiosities(source, source_teff_index),
                                  teff_index, albedo, batch_size, ld_law, ld_coeffs,
@@ -489,11 +543,21 @@ def redistribute_absorbed(absorbed: Float[Array, "n"],
         center: Body centre [R_sun].
         axis: Unit axis defining latitude (usually the rotation axis).
     """
+    _require_unit_interval("fraction_global", fraction_global)
+    _require_unit_interval("fraction_horizontal", fraction_horizontal)
+    g = _concrete_scalar(fraction_global)
+    h = _concrete_scalar(fraction_horizontal)
+    if g is not None and h is not None and g + h > 1.0:
+        raise ValueError(
+            f"fraction_global + fraction_horizontal must be <= 1, got {g} + {h}"
+        )
     absorbed = jnp.asarray(absorbed)
     total_area = jnp.sum(areas)
     global_part = jnp.sum(areas * absorbed) / total_area
     d = points - center
-    sin_lat = jnp.sum(d * axis, axis=1) / (jnp.linalg.norm(d, axis=1) + 1e-30)
+    axis = jnp.asarray(axis, dtype=d.dtype)
+    axis = axis / (jnp.linalg.norm(axis) + jnp.asarray(1e-30, dtype=d.dtype))
+    sin_lat = jnp.sum(d * axis, axis=1) / (jnp.linalg.norm(d, axis=1) + jnp.asarray(1e-30, dtype=d.dtype))
     # Faces lying on a band edge (symmetric meshes put faces exactly on the
     # equator, an edge for even n_bands) go to the upper band; without the snap,
     # rounding sends them either way and the result changes from epoch to epoch.
@@ -504,7 +568,7 @@ def redistribute_absorbed(absorbed: Float[Array, "n"],
     band = jax.lax.stop_gradient(band)
     band_power = jax.ops.segment_sum(areas * absorbed, band, num_segments=n_bands)
     band_area = jax.ops.segment_sum(areas, band, num_segments=n_bands)
-    band_mean = band_power / jnp.maximum(band_area, 1e-300)
+    band_mean = band_power / jnp.maximum(band_area, jnp.asarray(1e-300, dtype=areas.dtype))
     local = 1.0 - fraction_global - fraction_horizontal
     return local * absorbed + fraction_horizontal * band_mean[band] + fraction_global * global_part
 
@@ -736,7 +800,7 @@ def solve_mutual_radiosity(surface1: Tuple,
 
 
 def _mesh_surface(mesh, normals="auto"):
-    return _Surface(mesh.centers, mesh_normals(mesh, normals), mesh_physical_areas(mesh),
+    return _Surface(mesh.centers, _mesh_normals(mesh, normals), mesh_physical_areas(mesh),
                     _body_center(mesh), jnp.asarray(mesh.rotation_axis))
 
 
@@ -744,6 +808,7 @@ def _ld_spec(law, coeffs):
     return (law, tuple(coeffs) if coeffs is not None else ())
 
 
+@_cpu_offload
 def mutual_irradiation(body1,
                        body2,
                        teff_index1: int,
@@ -806,6 +871,8 @@ def mutual_irradiation(body1,
     teff_index2 = teff_index1 if teff_index2 is None else teff_index2
     if ld_law2 is None:
         ld_law2, ld_coeffs2 = ld_law1, ld_coeffs1
+    _require_albedo(albedo1)
+    _require_albedo(albedo2)
     out = solve_mutual_radiosity(
         _mesh_surface(body1, normals), _mesh_surface(body2, normals),
         mesh_radiosities(body1, teff_index1), mesh_radiosities(body2, teff_index2),
@@ -816,8 +883,8 @@ def mutual_irradiation(body1,
         n_bands=n_bands, precompute=precompute, return_incident=return_incident,
         n_visible=n_visible)
     j1, j2 = out[0], out[1]
-    heated = (_set_teff(body1, teff_index1, jnp.power(j1 / SIGMA_SB_CGS, 0.25)),
-              _set_teff(body2, teff_index2, jnp.power(j2 / SIGMA_SB_CGS, 0.25)))
+    heated = (_set_teff(body1, teff_index1, jnp.power(j1 / jnp.asarray(SIGMA_SB_CGS, dtype=j1.dtype), 0.25)),
+              _set_teff(body2, teff_index2, jnp.power(j2 / jnp.asarray(SIGMA_SB_CGS, dtype=j2.dtype), 0.25)))
     if return_incident:
         return heated + (out[2], out[3])
     return heated
@@ -1025,7 +1092,9 @@ def scattered_light(log_wavelengths: Float[Array, "n_wavelengths"],
         ``(n_wavelengths, 2)`` flux [erg/s/cm^2/Angstrom], columns as
         ``simulate_observed_flux`` (flux, continuum); add it to the body's own flux.
     """
-    radiance = scattering_albedo * jnp.sum(incident_flux * mesh.visible_cast_areas) / jnp.pi
+    _require_unit_interval("scattering_albedo", scattering_albedo)
+    dtype = incident_flux.dtype
+    radiance = scattering_albedo * jnp.sum(incident_flux * mesh.visible_cast_areas) / jnp.asarray(jnp.pi, dtype=dtype)
     flux = radiance * jnp.asarray(source_sed) * _RSUN_PC_SQ / distance ** 2
     return jnp.stack([flux, flux], axis=-1)
 

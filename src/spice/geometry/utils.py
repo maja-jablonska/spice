@@ -18,7 +18,8 @@ def sort_xy(points: ArrayLike) -> ArrayLike:
 
     r = jnp.sqrt((x-x0)**2 + (y-y0)**2)
 
-    angles = jnp.where((y-y0) > 0, jnp.arccos((x-x0)/r), 2*jnp.pi-jnp.arccos((x-x0)/r))
+    two_pi = jnp.asarray(2.0 * jnp.pi, dtype=points.dtype)
+    angles = jnp.where((y-y0) > 0, jnp.arccos((x-x0)/r), two_pi-jnp.arccos((x-x0)/r))
 
     mask = jnp.argsort(angles)
 
@@ -153,7 +154,8 @@ def polygon_area(x: ArrayLike, y: ArrayLike) -> ArrayLike:
     # body 10 / 30 / 300 R_sun from the origin.
     x = x - jnp.mean(x)
     y = y - jnp.mean(y)
-    return 0.5*jnp.abs(jnp.dot(x,jnp.roll(y,1))-jnp.dot(y,jnp.roll(x,1)))
+    half = jnp.asarray(0.5, dtype=x.dtype)
+    return half * jnp.abs(jnp.dot(x, jnp.roll(y, 1)) - jnp.dot(y, jnp.roll(x, 1)))
 
 
 polygon_areas = jax.jit(jax.vmap(polygon_area, in_axes=(0, 0)))

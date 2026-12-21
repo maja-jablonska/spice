@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Hybrid precision for Mac GPUs. It stays off by default. It turns on when
+  the default device cannot run float64, or when the caller opts in. A Mac
+  GPU that is merely visible beside a CPU default device does not turn it on.
+  The Mac GPU path keeps wavelength-conditioned aemu wavelengths and Doppler
+  shifts in float64 on the CPU, builds meshes in float32, and runs the
+  float32 network on the GPU.
 - **Native Roche geometry**, `spice.models.RocheModel`: a star meshed on its
   Roche equipotential at the volume of `requiv`, with facet-normal μ,
   log g from |∇Ω|, von Zeipel gravity darkening at conserved luminosity,
@@ -79,6 +85,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   exactly on a latitude-band edge, such as the equator of a symmetric mesh,
   in either band depending on rounding, so heated Teff changed with
   orientation by up to 266 K. Such faces now always go to the upper band.
+- Swarm occultation samples projected faces (small panels no longer miss
+  coarse meshes), unions overlapping panel coverage, and defaults to testing
+  every panel (`n_nearest=None`); a nearest-panel cap that would drop an
+  overlapping panel raises `ValueError`.
+- Hybrid Mac GPU path keeps float64 orbit tables and jaxkd neighbour search
+  on the CPU / in float64 so float32 meshes do not trip dtype mismatches.
 
 ## [1.10.0] - 2026-12-02
 

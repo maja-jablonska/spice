@@ -60,9 +60,14 @@ def _raw_n_neighbours(occluded: Model, occluder: Model, safety: float = 2.0) -> 
     """Unclipped neighbour estimate for a search from ``occluded``'s faces."""
     visible = occluder.mus > 0
     n_visible = jnp.sum(visible)
-    projected_area = jnp.sum(jnp.where(visible, occluder.cast_areas, 0.0))
+    projected_area = jnp.sum(jnp.where(
+        visible, occluder.cast_areas, jnp.asarray(0.0, dtype=occluder.cast_areas.dtype)
+    ))
     r_occluded = jnp.max(occluded.cast_vertex_bounding_circle_radii)
-    k = float(safety * jnp.pi * jnp.square(r_occluded) * n_visible / projected_area)
+    dtype = r_occluded.dtype
+    pi = jnp.asarray(jnp.pi, dtype=dtype)
+    safety = jnp.asarray(safety, dtype=dtype)
+    k = float(safety * pi * jnp.square(r_occluded) * n_visible / projected_area)
     return k if np.isfinite(k) else float(DEFAULT_N_NEIGHBOURS)
 
 
@@ -234,6 +239,7 @@ def _estimate_n_neighbours(occluded: Model, occluder: Model,
     return int(np.clip(np.ceil(k), MIN_N_NEIGHBOURS, MAX_N_NEIGHBOURS))
 
 
+@tree_util.register_pytree_node_class
 class Binary(NamedTuple):
     """Two mesh models bound on a Keplerian orbit.
 
@@ -299,6 +305,32 @@ class Binary(NamedTuple):
                    jnp.zeros_like(body1.velocities), jnp.zeros_like(body2.velocities),
                    int(n_neighbours1), int(n_neighbours2),
                    bool(from_occluder1), bool(from_occluder2))
+
+    def tree_flatten(self):
+        # Neighbour counts and search directions stay Python values so a
+        # traced public wrapper can still pass them to the jitted kernel.
+        children = (
+            self.body1, self.body2, self.P, self.ecc, self.T, self.i, self.omega,
+            self.Omega, self.mean_anomaly, self.reference_time, self.vgamma,
+            self.evaluated_times, self.body1_centers, self.body2_centers,
+            self.body1_velocities, self.body2_velocities,
+        )
+        aux = (
+            self.n_neighbours1, self.n_neighbours2,
+            self.occlusion_from_occluder1, self.occlusion_from_occluder2,
+        )
+        return children, aux
+
+    @classmethod
+    def tree_unflatten(cls, aux, children):
+        (body1, body2, P, ecc, T, i, omega, Omega, mean_anomaly, reference_time,
+         vgamma, evaluated_times, body1_centers, body2_centers,
+         body1_velocities, body2_velocities) = children
+        n1, n2, from1, from2 = aux
+        return cls(body1, body2, P, ecc, T, i, omega, Omega, mean_anomaly,
+                   reference_time, vgamma, evaluated_times, body1_centers,
+                   body2_centers, body1_velocities, body2_velocities,
+                   n1, n2, from1, from2)
 
 
 @tree_util.register_pytree_node_class
@@ -469,7 +501,40 @@ def add_orbit(binary: Binary,
         check_roche_orbit(binary.body2, binary.body1, P, ecc)
         binary = binary._replace(body1=_roche_for_eccentricity(binary.body1, ecc),
                                  body2=_roche_for_eccentricity(binary.body2, ecc))
-        return _add_orbit(binary, P, ecc, T, i, omega, Omega, mean_anomaly, reference_time, vgamma, orbit_resolution_points)
+        from spice.utils.dtypes import call_with_cpu_float64
+        updated = call_with_cpu_float64(
+            _add_orbit, binary, P, ecc, T, i, omega, Omega, mean_anomaly,
+            reference_time, vgamma, orbit_resolution_points)
+        return _keep_orbit_tables_on_cpu(updated)
+
+
+def _keep_orbit_tables_on_cpu(binary: Binary) -> Binary:
+    """Keep float64 orbit tables on the CPU.
+
+    Interpolation needs those tables in float64. A Metal device cannot hold
+    that arithmetic, so the tables stay on the CPU even when the meshes are
+    copied back to the accelerator.
+    """
+    from spice.utils.dtypes import cpu_device
+    cpu = cpu_device()
+    if cpu is None:
+        return binary
+    names = (
+        "evaluated_times", "body1_centers", "body2_centers",
+        "body1_velocities", "body2_velocities",
+    )
+    updates = {}
+    for name in names:
+        value = getattr(binary, name)
+        if value is not None and hasattr(value, "dtype"):
+            updates[name] = jax.device_put(value, cpu)
+    return binary._replace(**updates) if updates else binary
+
+
+def interpolate_orbit(binary: Binary, time: ArrayLike) -> Tuple[Model, Model]:
+    """Host wrapper around :func:`_interpolate_orbit` with CPU float64 offload."""
+    from spice.utils.dtypes import call_with_cpu_float64
+    return call_with_cpu_float64(_interpolate_orbit, binary, time)
 
 
 def _roche_for_eccentricity(body, ecc):
@@ -642,20 +707,26 @@ def evaluate_orbit(binary: Binary, time: ArrayLike, irradiation=None) -> Tuple[M
             corresponding binary component at the specified time, with occlusions resolved.
 
     Note:
-        This function is optimized for performance by using JAX's just-in-time (`jit`) compilation feature,
-        enabling efficient computation of the orbit evaluation.
+        This is a host wrapper. It copies float64 orbit work to the CPU and
+        then calls the jitted kernel :func:`_evaluate_orbit`. ``jax.jit`` of
+        this wrapper is supported on CPU. On a device without float64, call
+        the wrapper itself so the host offload can run.
     """
     if isinstance(binary, PhoebeBinary):
         pair = PhoebeModel.construct(binary.phoebe_config, time, binary.parameter_labels, binary.parameter_values, Component.PRIMARY), \
                PhoebeModel.construct(binary.phoebe_config, time, binary.parameter_labels, binary.parameter_values, Component.SECONDARY)
     else:
         warn_if_epoch_precision_lost(binary.P, time)
-        pair = _evaluate_orbit(binary, time, n_neighbors1=int(binary.n_neighbours1), n_neighbors2=int(binary.n_neighbours2),
-                               from_occluder1=bool(binary.occlusion_from_occluder1),
-                               from_occluder2=bool(binary.occlusion_from_occluder2))
+        from spice.utils.dtypes import call_with_cpu_float64
+        pair = call_with_cpu_float64(
+            _evaluate_orbit, binary, time,
+            n_neighbors1=int(binary.n_neighbours1), n_neighbors2=int(binary.n_neighbours2),
+            from_occluder1=bool(binary.occlusion_from_occluder1),
+            from_occluder2=bool(binary.occlusion_from_occluder2))
     if irradiation is not None:
         from spice.models.irradiation import apply_irradiation
-        pair = apply_irradiation(pair[0], pair[1], irradiation)
+        from spice.utils.dtypes import call_with_cpu_float64
+        pair = call_with_cpu_float64(apply_irradiation, pair[0], pair[1], irradiation)
     return pair
 
 
@@ -705,20 +776,26 @@ def evaluate_orbit_at_times(binary: Binary, times: ArrayLike, irradiation=None) 
                 result = [p[0] for p in pairs], [p[1] for p in pairs]
         elif irradiation is not None:
             from spice.models.irradiation import apply_irradiation_stacked
-            stacked = v_evaluate_orbit_stacked(binary, jnp.asarray(times),
-                                               n_neighbors1=int(binary.n_neighbours1),
-                                               n_neighbors2=int(binary.n_neighbours2),
-                                               from_occluder1=bool(binary.occlusion_from_occluder1),
-                                               from_occluder2=bool(binary.occlusion_from_occluder2))
-            heated = apply_irradiation_stacked(stacked[0], stacked[1], irradiation,
-                                               epoch_invariant=_heating_is_epoch_invariant(binary))
+            from spice.utils.dtypes import call_with_cpu_float64
+            stacked = call_with_cpu_float64(
+                v_evaluate_orbit_stacked, binary, jnp.asarray(times),
+                n_neighbors1=int(binary.n_neighbours1),
+                n_neighbors2=int(binary.n_neighbours2),
+                from_occluder1=bool(binary.occlusion_from_occluder1),
+                from_occluder2=bool(binary.occlusion_from_occluder2))
+            heated = call_with_cpu_float64(
+                apply_irradiation_stacked, stacked[0], stacked[1], irradiation,
+                epoch_invariant=_heating_is_epoch_invariant(binary))
             n_t = len(times)
             result = tuple([jax.tree_util.tree_map(lambda x, k=k: x[k], body) for k in range(n_t)]
                            for body in heated)
         else:
-            result = v_evaluate_orbit(binary, times, n_neighbors1=int(binary.n_neighbours1), n_neighbors2=int(binary.n_neighbours2),
-                                      from_occluder1=bool(binary.occlusion_from_occluder1),
-                                      from_occluder2=bool(binary.occlusion_from_occluder2))
+            from spice.utils.dtypes import call_with_cpu_float64
+            result = call_with_cpu_float64(
+                v_evaluate_orbit, binary, times,
+                n_neighbors1=int(binary.n_neighbours1), n_neighbors2=int(binary.n_neighbours2),
+                from_occluder1=bool(binary.occlusion_from_occluder1),
+                from_occluder2=bool(binary.occlusion_from_occluder2))
     return result
 
 
@@ -751,8 +828,9 @@ def evaluate_orbit_at_times_stacked(binary: Binary, times: ArrayLike, irradiatio
         f"Evaluating binary orbit at {n} time steps (stacked)",
         "Binary orbit evaluated in {elapsed:.1f} s",
     ):
-        stacked = v_evaluate_orbit_stacked(
-            binary, times,
+        from spice.utils.dtypes import call_with_cpu_float64
+        stacked = call_with_cpu_float64(
+            v_evaluate_orbit_stacked, binary, times,
             n_neighbors1=int(binary.n_neighbours1),
             n_neighbors2=int(binary.n_neighbours2),
             from_occluder1=bool(binary.occlusion_from_occluder1),
@@ -760,8 +838,10 @@ def evaluate_orbit_at_times_stacked(binary: Binary, times: ArrayLike, irradiatio
         )
     if irradiation is not None:
         from spice.models.irradiation import apply_irradiation_stacked
-        stacked = apply_irradiation_stacked(stacked[0], stacked[1], irradiation,
-                                            epoch_invariant=_heating_is_epoch_invariant(binary))
+        from spice.utils.dtypes import call_with_cpu_float64
+        stacked = call_with_cpu_float64(
+            apply_irradiation_stacked, stacked[0], stacked[1], irradiation,
+            epoch_invariant=_heating_is_epoch_invariant(binary))
     return stacked
 
 

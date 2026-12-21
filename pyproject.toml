@@ -30,6 +30,11 @@ aemu = ["astro-emulators-toolkit>=0.2.0,<0.3"]
 # Zarr-backed spectral grid interpolation (LazyZarrInterpolator family and
 # spice.spectrum.generate_zarr_index).
 grid = ["zarr>=3", "pandas", "polars", "pyarrow"]
+# NVIDIA GPU builds. Linux only: the CUDA plugin wheels are not published for
+# macOS or Windows. cuda12 covers older drivers and V100-class GPUs; cuda13
+# needs a newer driver and Turing or later. Do not install both.
+cuda12 = ["jax[cuda12]>=0.10"]
+cuda13 = ["jax[cuda13]>=0.10"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -43,3 +48,23 @@ python_functions = ["test_", "it_", "and_", "but_", "they_"]
 python_files = ["test_*.py",]
 testpaths = ["tests",]
 pythonpath = ["src"]
+
+[tool.uv]
+package = true
+default-groups = ["dev"]
+conflicts = [
+    [
+        { extra = "cuda12" },
+        { extra = "cuda13" },
+    ],
+]
+
+[dependency-groups]
+# Installed by `uv sync` (and `uv run pytest`). PyPI users still get the
+# same tools through the `dev` extra: `pip install "stellar-spice[dev]"`.
+dev = [
+    "pytest>=8.0",
+    "pytest-datadir>=1.5",
+    "coverage>=7.4.3",
+    "chex>=0.1.88",
+]

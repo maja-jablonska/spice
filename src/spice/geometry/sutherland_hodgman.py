@@ -32,19 +32,22 @@ def compute_intersection(p1: ArrayLike, p2: ArrayLike, q1: ArrayLike, q2: ArrayL
         ArrayLike: coordinates of the intersection of two lines, shape (1, 2)
     """
     pts = jnp.stack([p1[:2], p2[:2], q1[:2], q2[:2]])
+    dtype = pts.dtype
     bad = jnp.any(jnp.isnan(pts))
-    pts = jnp.where(jnp.isnan(pts), 0.0, pts)
+    pts = jnp.where(jnp.isnan(pts), jnp.asarray(0.0, dtype=dtype), pts)
     (x1, y1), (x2, y2), (x3, y3), (x4, y4) = pts
     t1 = (x1 - x2) * (y3 - y4)
     t2 = (y1 - y2) * (x3 - x4)
     d = t1 - t2
-    parallel = jnp.abs(d) <= 1e-12 * (jnp.abs(t1) + jnp.abs(t2))
-    d_safe = jnp.where(parallel, 1.0, d)
+    parallel = jnp.abs(d) <= jnp.asarray(1e-12, dtype=dtype) * (jnp.abs(t1) + jnp.abs(t2))
+    d_safe = jnp.where(parallel, jnp.asarray(1.0, dtype=dtype), d)
     a = x1 * y2 - y1 * x2
     b = x3 * y4 - y3 * x4
     x = (a * (x3 - x4) - (x1 - x2) * b) / d_safe
     y = (a * (y3 - y4) - (y1 - y2) * b) / d_safe
-    return jnp.where(bad | parallel, jnp.nan, jnp.array([[x, y]]))
+    point = jnp.asarray([[x, y]], dtype=dtype)
+    missing = jnp.full((1, 2), jnp.nan, dtype=dtype)
+    return jnp.where(bad | parallel, missing, point)
 
 
 def s_only_edge_start_inside(final_polygon, c_edge_start, c_edge_end, s_edge_start, s_edge_end):
@@ -79,12 +82,14 @@ def clip(subject_polygon: ArrayLike, clipping_polygon: ArrayLike) -> ArrayLike:
     """ 
     subject_polygon = sort_xy(subject_polygon)
     clipping_polygon = sort_xy(clipping_polygon)
-    final_polygon = repeat_last(jnp.concatenate([jnp.copy(subject_polygon), jnp.nan*jnp.ones((12-subject_polygon.shape[0], 2))], axis=0))
+    dtype = subject_polygon.dtype
+    pad = jnp.full((12 - subject_polygon.shape[0], 2), jnp.nan, dtype=dtype)
+    final_polygon = repeat_last(jnp.concatenate([jnp.copy(subject_polygon), pad], axis=0))
 
     def outer_iteration(i, final_polygon):
         next_polygon = jnp.copy(final_polygon)
 
-        final_polygon = jnp.nan*jnp.ones((12, 2))
+        final_polygon = jnp.full((12, 2), jnp.nan, dtype=dtype)
 
         c_edge_start = jax.lax.cond(i==0,
                                     lambda: last_non_nan(clipping_polygon),

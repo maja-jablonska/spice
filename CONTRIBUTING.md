@@ -12,9 +12,24 @@ over the incompatible NumPy 1.26 pin from older checkouts.
 
 ```bash
 # Clone your fork, then from the repository root:
-pip install -e ".[dev]"
+uv sync
 
 # To work on the optional integrations as well:
+uv sync --extra phoebe --extra huggingface --extra aemu --extra grid
+
+# NVIDIA GPU on Linux: add exactly one of
+#   uv sync --extra cuda12
+#   uv sync --extra cuda13
+```
+
+The default environment is CPU JAX. Check the backend with
+`uv run python -c "import jax; print(jax.devices())"`. CUDA extras are
+Linux-only and mutually exclusive; see `docs/source/installation.rst`.
+
+pip still works if you prefer a manual virtual environment:
+
+```bash
+pip install -e ".[dev]"
 pip install -e ".[dev,phoebe,huggingface,aemu]"
 ```
 
@@ -25,9 +40,9 @@ for the test run, so an editable install is the most reliable way to develop.
 ## Running the tests
 
 ```bash
-pytest                                   # full suite
-pytest tests/test_lazy_zarr_interpolator.py        # one file
-pytest tests/test_absolute_flux_units.py           # absolute flux calibration
+uv run pytest                                   # full suite
+uv run pytest tests/test_lazy_zarr_interpolator.py        # one file
+uv run pytest tests/test_absolute_flux_units.py           # absolute flux calibration
 ```
 
 The suite discovers both `test_*.py` files and pytest-BDD-style
@@ -62,8 +77,12 @@ it. Read the Docs uses Python 3.11 and the same requirements file.
 - **Optional dependencies** (`phoebe`, `astro_emulators_toolkit`, the `[grid]`
   extra's `zarr`/`pandas`/`polars`/`pyarrow`) must be guarded with `try/except ImportError` and remain importable
   when the extra is absent.
-- **Dtype.** Honor the `jax_enable_x64` flag via the shared `_float_dtype`
-  helper rather than hardcoding `float64`.
+- **Dtype.** Honor the `jax_enable_x64` flag via the shared `float_dtype()`
+  helper rather than hardcoding `float64`. Internals may import it as
+  `_float_dtype`. Wavelength grids use `wavelength_dtype()`, which stays
+  float64 when x64 is on. Hybrid precision is off by default and turns on
+  only when the default device cannot run float64, or when the caller opts
+  in with `enable_hybrid_precision()`.
 - There is no configured linter/formatter; match the surrounding style.
 
 ## Submitting changes
