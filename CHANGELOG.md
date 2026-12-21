@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Hybrid precision for Mac GPUs. It stays off by default. It turns on when
+  the default device cannot run float64, or when the caller opts in. A Mac
+  GPU that is merely visible beside a CPU default device does not turn it on.
+  The Mac GPU path keeps wavelength-conditioned aemu wavelengths and Doppler
+  shifts in float64 on the CPU, builds meshes in float32, and runs the
+  float32 network on the GPU.
 - **Irradiation (reflection effect)**, `spice.models.irradiation`: Teff-bump
   heating from point sources, flat emitters and other meshes, and a two-body
   radiosity solver (`solve_mutual_radiosity`, `mutual_irradiation`,

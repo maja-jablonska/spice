@@ -130,6 +130,8 @@ built *inside* the differentiated function. Two things must stay concrete
 
     def v_mag_binary(theta, t):
         m1, m2 = evaluate_orbit(make_binary(theta), t)
+        # The same call accepts irradiation=IrradiationSettings(...) when the
+        # reflection effect should enter the differentiated light curve.
         f = sum(simulate_observed_flux(bb.intensity, m, jnp.log10(wl), disable_doppler_shift=True)[:, 0]
                 for m in (m1, m2))
         return AB_passband_luminosity(V, wl, f)

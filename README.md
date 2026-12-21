@@ -15,6 +15,30 @@ JAX/JAXlib ≥0.10 and NumPy ≥2.0,<3. Install from PyPI:
 pip install stellar-spice
 ```
 
+From a checkout, [uv](https://docs.astral.sh/uv/) creates `.venv` and installs
+the package with the locked development dependencies:
+
+```bash
+uv sync
+uv run pytest
+```
+
+That default install is **CPU JAX**. Optional extras still use pip, or
+`uv sync --extra grid` (and `phoebe`, `huggingface`, `aemu`) from a checkout.
+
+For an NVIDIA GPU on Linux, install exactly one CUDA extra:
+
+```bash
+pip install "stellar-spice[cuda12]"    # older drivers, V100-class GPUs
+pip install "stellar-spice[cuda13]"    # driver >= 580, Turing or newer
+# checkout:
+uv sync --extra cuda12
+```
+
+CUDA wheels are Linux-only. On macOS, SPICE uses the CPU backend. Confirm
+the device with `python -c "import jax; print(jax.devices())"`: `CpuDevice`
+or `CudaDevice`. Details are on the installation docs page.
+
 For PHOEBE integration support:
 
 ```bash
@@ -33,8 +57,14 @@ For neural-network emulator bundles (aemu), such as the paper's `mjablonska/TPay
 pip install "stellar-spice[aemu]"
 ```
 
-TransformerPayne bundles need 64-bit JAX: set `JAX_ENABLE_X64=1` (or call
-`jax.config.update("jax_enable_x64", True)`) before importing SPICE.
+Wavelength-conditioned aemu bundles need 64-bit JAX: set `JAX_ENABLE_X64=1` (or call
+`jax.config.update("jax_enable_x64", True)`) before importing SPICE. Hybrid
+precision stays off unless the default device cannot run float64, or you call
+`spice.utils.dtypes.enable_hybrid_precision()`. A Mac GPU that is merely visible
+beside a CPU default device does not turn it on. Apple GPUs cannot run float64,
+so the Mac GPU path needs `JAX_PLATFORMS=cpu,mtl`: wavelengths stay float64 on
+the CPU, meshes stay float32, and the float32 network runs on the GPU.
+Spherical-harmonic, occlusion, and orbit float64 work also stays on the CPU.
 
 
 ## Documentation

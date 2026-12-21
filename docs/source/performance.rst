@@ -63,11 +63,16 @@ limits it, and time a few values for your mesh and grid.
 Precision
 ---------
 
-SPICE follows JAX's precision setting (see :doc:`troubleshooting`). The
-TransformerPayne aemu bundles need 64-bit mode (``JAX_ENABLE_X64=1``) for
-their wavelength handling; the analytic emulators work in either. On a CPU,
-float64 costs little; on consumer GPUs float64 throughput is a small fraction
-of float32, while data-centre GPUs (V100, A100, H100) run it at half rate.
+SPICE follows JAX's precision setting (see :doc:`troubleshooting`).
+Wavelength-conditioned aemu bundles need 64-bit mode (``JAX_ENABLE_X64=1``)
+for wavelength handling; the analytic emulators work in either. Hybrid
+precision is off by default and turns on only when the default device cannot
+run float64, or when the caller opts in. A visible Mac GPU beside a CPU
+default device does not turn it on. The Mac GPU path needs
+``JAX_PLATFORMS=cpu,mtl``, keeps wavelengths in float64 on the CPU, and runs
+the mesh and the float32 network in float32. On a CPU, float64 costs little; on consumer
+GPUs float64 throughput is a small fraction of float32, while data-centre
+GPUs (V100, A100, H100) run it at half rate.
 
 On the laptop CPU above, float64 roughly doubles the warm Blackbody
 synthesis time (4.4 ms → 10.2 ms at the default chunk size).
@@ -75,8 +80,9 @@ synthesis time (4.4 ms → 10.2 ms at the default chunk size).
 GPU
 ---
 
-SPICE runs on a GPU whenever JAX sees one. Install a CUDA-enabled JAX
-(``pip install -U "jax[cuda12]"``; see the
+SPICE runs on a GPU whenever JAX sees one. Install a CUDA extra on Linux
+(``pip install "stellar-spice[cuda12]"`` or ``stellar-spice[cuda13]``, or
+``uv sync --extra cuda12`` from a checkout; see :doc:`installation` and the
 `JAX installation guide <https://docs.jax.dev/en/latest/installation.html>`_),
 then check with:
 

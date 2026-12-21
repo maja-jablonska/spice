@@ -55,13 +55,16 @@ def vertex_to_polar(v: Float[Array, "3"]) -> Float[Array, "2"]:
     1e-4 finite-difference step of the tangential gradient and inflated the
     m != 0 horizontal pulsation basis by ~10%.
     """
+    dtype = v.dtype
     xy2 = v[0] ** 2 + v[1] ** 2
-    off_axis = xy2 > 0.
-    xy = jnp.where(off_axis, jnp.sqrt(jnp.where(off_axis, xy2, 1.)), 0.)
+    off_axis = xy2 > jnp.asarray(0.0, dtype=dtype)
+    one = jnp.asarray(1.0, dtype=dtype)
+    zero = jnp.asarray(0.0, dtype=dtype)
+    xy = jnp.where(off_axis, jnp.sqrt(jnp.where(off_axis, xy2, one)), zero)
     phi = jnp.where(off_axis,
-                    jnp.arctan2(v[1], jnp.where(off_axis, v[0], 1.)),
-                    0.)
-    return jnp.nan_to_num(jnp.array([jnp.arctan2(xy, v[2]), phi]))
+                    jnp.arctan2(v[1], jnp.where(off_axis, v[0], one)),
+                    zero)
+    return jnp.nan_to_num(jnp.array([jnp.arctan2(xy, v[2]), phi], dtype=dtype))
 
 
 # Highest spherical-harmonic degree `spherical_harmonic` evaluates correctly
@@ -100,11 +103,25 @@ def _tilted_frame(tilt_axis, tilt_angle, frame_axis):
     The pattern's pole is ``frame_axis`` (default +z, i.e. no change), tilted by
     ``tilt_angle`` degrees about ``tilt_axis``.
     """
+    dtype = None
+    if tilt_axis is not None:
+        tilt_axis = jnp.asarray(tilt_axis)
+        dtype = tilt_axis.dtype
+    elif frame_axis is not None:
+        dtype = jnp.asarray(frame_axis).dtype
+    if dtype is None:
+        dtype = _float_dtype()
     if tilt_axis is None:
-        tilt_axis = jnp.array([0., 0., 1.])
+        tilt_axis = jnp.array([0., 0., 1.], dtype=dtype)
+    else:
+        tilt_axis = jnp.asarray(tilt_axis, dtype=dtype)
+    if frame_axis is not None:
+        frame_axis = jnp.asarray(frame_axis, dtype=dtype)
+    tilt_angle = jnp.asarray(tilt_angle, dtype=dtype)
     norm = jnp.linalg.norm(tilt_axis)
     # Add epsilon to prevent division by zero
-    norm = jnp.where(norm > 1e-10, norm, 1e-10)
+    eps = jnp.asarray(1e-10, dtype=dtype)
+    norm = jnp.where(norm > eps, norm, eps)
     tilt_axis = tilt_axis / norm
     r_matrix = evaluate_rotation_matrix(rotation_matrix(tilt_axis), jnp.deg2rad(tilt_angle))
     if frame_axis is not None:
@@ -266,16 +283,34 @@ def inclination_to_los_axis(inclination: float,
 def mesh_polar_vertices(vertices: Float[Array, "n_vertices 3"]) -> Float[Array, "n_vertices 2"]:
     return (jax.vmap(vertex_to_polar, in_axes=0)(vertices))
 
-@jax.jit
-def spherical_harmonic(m, n, coordinates):
+def _spherical_harmonic_values(m, n, coordinates):
+    """Complex Y_l^m in the coordinate dtype.
+
+    ``sph_harm_y`` follows ``jax_enable_x64`` and returns complex128 even when
+    the coordinates are float32. Hybrid meshes stay float32, so the values
+    are cast back to the coordinate precision.
+    """
     polar_coordinates = mesh_polar_vertices(coordinates)
     m_array = (m * jnp.ones_like(polar_coordinates[:, 0])).astype(int)
     n_array = (n * jnp.ones_like(polar_coordinates[:, 1])).astype(int)
-    return jax.scipy.special.sph_harm_y(n_array,
-                                        m_array,
-                                        polar_coordinates[:, 0],  # theta (colatitude)
-                                        polar_coordinates[:, 1],  # phi (azimuth)
-                                        n_max=MAX_SPHERICAL_HARMONIC_DEGREE).real
+    values = jax.scipy.special.sph_harm_y(n_array,
+                                          m_array,
+                                          polar_coordinates[:, 0],  # theta (colatitude)
+                                          polar_coordinates[:, 1],  # phi (azimuth)
+                                          n_max=MAX_SPHERICAL_HARMONIC_DEGREE)
+    return values.astype(jnp.promote_types(coordinates.dtype, jnp.complex64))
+
+
+@jax.jit
+def _spherical_harmonic(m, n, coordinates):
+    return _spherical_harmonic_values(m, n, coordinates).real
+
+
+def spherical_harmonic(m, n, coordinates):
+    """Real spherical harmonic. Host wrapper: float64 work runs on the CPU
+    when the coordinates sit on a device that cannot run float64."""
+    from spice.utils.dtypes import call_with_cpu_float64
+    return call_with_cpu_float64(_spherical_harmonic, m, n, coordinates)
 
 
 @jax.jit
@@ -285,7 +320,7 @@ def spherical_harmonic_with_tilt(m, n, coordinates, tilt_axis=None, tilt_angle=0
     r_matrix = _tilted_frame(tilt_axis, tilt_angle, frame_axis)
     rotated_coords = jnp.matmul(coordinates, r_matrix)
 
-    return spherical_harmonic(m, n, rotated_coords)
+    return _spherical_harmonic(m, n, rotated_coords)
 
 
 @jax.jit
@@ -304,26 +339,27 @@ def spherical_harmonic_tangential_gradient(m, n, coordinates):
     Returns:
         (n_vertices, 3) tangential gradient vectors in Cartesian coordinates.
     """
-    eps = 1e-4
+    dtype = coordinates.dtype
+    eps = jnp.asarray(1e-4, dtype=dtype)
 
     # Compute Cartesian gradient via central finite differences along x, y, z
-    Y0 = spherical_harmonic(m, n, coordinates)  # (n,)
+    Y0 = _spherical_harmonic(m, n, coordinates)  # (n,)
 
-    dx = jnp.array([eps, 0.0, 0.0])
-    dy = jnp.array([0.0, eps, 0.0])
-    dz = jnp.array([0.0, 0.0, eps])
+    dx = jnp.array([eps, 0.0, 0.0], dtype=dtype)
+    dy = jnp.array([0.0, eps, 0.0], dtype=dtype)
+    dz = jnp.array([0.0, 0.0, eps], dtype=dtype)
 
-    dYdx = (spherical_harmonic(m, n, coordinates + dx) -
-            spherical_harmonic(m, n, coordinates - dx)) / (2.0 * eps)
-    dYdy = (spherical_harmonic(m, n, coordinates + dy) -
-            spherical_harmonic(m, n, coordinates - dy)) / (2.0 * eps)
-    dYdz = (spherical_harmonic(m, n, coordinates + dz) -
-            spherical_harmonic(m, n, coordinates - dz)) / (2.0 * eps)
+    dYdx = (_spherical_harmonic(m, n, coordinates + dx) -
+            _spherical_harmonic(m, n, coordinates - dx)) / (jnp.asarray(2.0, dtype=dtype) * eps)
+    dYdy = (_spherical_harmonic(m, n, coordinates + dy) -
+            _spherical_harmonic(m, n, coordinates - dy)) / (jnp.asarray(2.0, dtype=dtype) * eps)
+    dYdz = (_spherical_harmonic(m, n, coordinates + dz) -
+            _spherical_harmonic(m, n, coordinates - dz)) / (jnp.asarray(2.0, dtype=dtype) * eps)
 
     grad_cart = jnp.stack([dYdx, dYdy, dYdz], axis=-1)  # (n, 3)
 
     # Project out the radial component: tangential = grad - (grad . r_hat) r_hat
-    r_hat = coordinates / (jnp.linalg.norm(coordinates, axis=1, keepdims=True) + 1e-10)
+    r_hat = coordinates / (jnp.linalg.norm(coordinates, axis=1, keepdims=True) + jnp.asarray(1e-10, dtype=dtype))
     radial_component = jnp.sum(grad_cart * r_hat, axis=1, keepdims=True) * r_hat
 
     return grad_cart - radial_component
@@ -374,7 +410,7 @@ def spherical_harmonic_toroidal(m, n, coordinates):
     Returns:
         (n_vertices, 3) toroidal vectors in Cartesian coordinates.
     """
-    r_hat = coordinates / (jnp.linalg.norm(coordinates, axis=1, keepdims=True) + 1e-10)
+    r_hat = coordinates / (jnp.linalg.norm(coordinates, axis=1, keepdims=True) + jnp.asarray(1e-10, dtype=coordinates.dtype))
     tangential_grad = spherical_harmonic_tangential_gradient(m, n, coordinates)
     return jnp.cross(r_hat, tangential_grad)
 
@@ -416,29 +452,26 @@ def spherical_harmonic_toroidal_with_tilt(m, n, coordinates,
 @jax.jit
 def spherical_harmonic_complex(m, n, coordinates):
     """Complex Y_l^m (orthonormal; theta = colatitude about +z)."""
-    polar_coordinates = mesh_polar_vertices(coordinates)
-    m_array = (m * jnp.ones_like(polar_coordinates[:, 0])).astype(int)
-    n_array = (n * jnp.ones_like(polar_coordinates[:, 1])).astype(int)
-    return jax.scipy.special.sph_harm_y(n_array, m_array,
-                                        polar_coordinates[:, 0], polar_coordinates[:, 1],
-                                        n_max=MAX_SPHERICAL_HARMONIC_DEGREE)
+    return _spherical_harmonic_values(m, n, coordinates)
 
 
 @jax.jit
 def spherical_harmonic_tangential_gradient_complex(m, n, coordinates):
     """Complex counterpart of :func:`spherical_harmonic_tangential_gradient`."""
-    eps = 1e-4
-    dx = jnp.array([eps, 0.0, 0.0])
-    dy = jnp.array([0.0, eps, 0.0])
-    dz = jnp.array([0.0, 0.0, eps])
+    dtype = coordinates.dtype
+    eps = jnp.asarray(1e-4, dtype=dtype)
+    dx = jnp.array([eps, 0.0, 0.0], dtype=dtype)
+    dy = jnp.array([0.0, eps, 0.0], dtype=dtype)
+    dz = jnp.array([0.0, 0.0, eps], dtype=dtype)
+    two_eps = jnp.asarray(2.0, dtype=dtype) * eps
     dYdx = (spherical_harmonic_complex(m, n, coordinates + dx) -
-            spherical_harmonic_complex(m, n, coordinates - dx)) / (2.0 * eps)
+            spherical_harmonic_complex(m, n, coordinates - dx)) / two_eps
     dYdy = (spherical_harmonic_complex(m, n, coordinates + dy) -
-            spherical_harmonic_complex(m, n, coordinates - dy)) / (2.0 * eps)
+            spherical_harmonic_complex(m, n, coordinates - dy)) / two_eps
     dYdz = (spherical_harmonic_complex(m, n, coordinates + dz) -
-            spherical_harmonic_complex(m, n, coordinates - dz)) / (2.0 * eps)
+            spherical_harmonic_complex(m, n, coordinates - dz)) / two_eps
     grad_cart = jnp.stack([dYdx, dYdy, dYdz], axis=-1)
-    r_hat = coordinates / (jnp.linalg.norm(coordinates, axis=1, keepdims=True) + 1e-10)
+    r_hat = coordinates / (jnp.linalg.norm(coordinates, axis=1, keepdims=True) + jnp.asarray(1e-10, dtype=dtype))
     radial_component = jnp.sum(grad_cart * r_hat, axis=1, keepdims=True) * r_hat
     return grad_cart - radial_component
 
@@ -456,7 +489,7 @@ def vector_spherical_harmonic_bases_complex(m, n, coordinates, tilt_axis=None,
     rotated = jnp.matmul(coordinates, r_matrix)
     Y = spherical_harmonic_complex(m, n, rotated)
     S_rot = spherical_harmonic_tangential_gradient_complex(m, n, rotated)
-    r_hat = rotated / (jnp.linalg.norm(rotated, axis=1, keepdims=True) + 1e-10)
+    r_hat = rotated / (jnp.linalg.norm(rotated, axis=1, keepdims=True) + jnp.asarray(1e-10, dtype=rotated.dtype))
     T_rot = jnp.cross(r_hat, S_rot)
     return Y, jnp.matmul(S_rot, r_matrix.T), jnp.matmul(T_rot, r_matrix.T)
 
@@ -477,16 +510,20 @@ def evaluate_fourier_for_value(P: float, d: Float[Array, "1 n_orders"], phi: Flo
         float: The computed Fourier series value
     """
     # Make sure we don't have NaN values in the input
+    dtype = d.dtype
     d = jnp.nan_to_num(d)
-    phi = jnp.nan_to_num(phi)
-    d0 = jnp.nan_to_num(d0)
+    phi = jnp.nan_to_num(phi).astype(dtype)
+    d0 = jnp.asarray(jnp.nan_to_num(d0), dtype=dtype)
+    P = jnp.asarray(P, dtype=dtype)
+    timestamp = jnp.asarray(timestamp, dtype=dtype)
     
     def compute_fourier(P, d, phi, timestamp, d0):
-        n = jnp.arange(1, d.shape[0] + 1)
-        return d0 + jnp.sum(d * jnp.cos(2 * jnp.pi * n / P * timestamp - phi))
+        n = jnp.arange(1, d.shape[0] + 1, dtype=dtype)
+        two_pi = jnp.asarray(2.0 * jnp.pi, dtype=dtype)
+        return d0 + jnp.sum(d * jnp.cos(two_pi * n / P * timestamp - phi))
     
     def return_zero():
-        return 0.0
+        return jnp.zeros((), dtype=dtype)
     
     # Skip computation if period is NaN or 0
     return jax.lax.cond(
@@ -512,18 +549,22 @@ def evaluate_fourier_prim_for_value(P: float, d: Float[Array, "1 n_orders"], phi
         float: The computed derivative value
     """
     # Make sure we don't have NaN values in the input
+    dtype = d.dtype
     d = jnp.nan_to_num(d)
-    phi = jnp.nan_to_num(phi)
+    phi = jnp.nan_to_num(phi).astype(dtype)
+    P = jnp.asarray(P, dtype=dtype)
+    timestamp = jnp.asarray(timestamp, dtype=dtype)
     
     def compute_fourier_prim(P, d, phi, timestamp, d0):
-        n = jnp.arange(1, d.shape[0] + 1)
+        n = jnp.arange(1, d.shape[0] + 1, dtype=dtype)
+        two_pi = jnp.asarray(2.0 * jnp.pi, dtype=dtype)
         # This is the derivative of the Fourier series with respect to time
         # Original: d0 + d * cos(2π * n/P * t - phi)
         # Derivative: -d * (2π * n/P) * sin(2π * n/P * t - phi) (d0 term disappears)
-        return jnp.sum(-d * (2 * jnp.pi * n / P) * jnp.sin(2 * jnp.pi * n / P * timestamp - phi))
+        return jnp.sum(-d * (two_pi * n / P) * jnp.sin(two_pi * n / P * timestamp - phi))
     
     def return_zero():
-        return 0.0
+        return jnp.zeros((), dtype=dtype)
     
     # Skip computation if period is NaN or 0
     return jax.lax.cond(
@@ -539,32 +580,45 @@ evaluate_many_fouriers_prim_for_value = jax.jit(jax.vmap(evaluate_fourier_prim_f
 
 @jax.jit
 def rotation_matrix(rotation_axis: Float[Array, "3"]) -> Float[Array, "3 3"]:
+    rotation_axis = jnp.asarray(rotation_axis)
     a_norm = rotation_axis / jnp.linalg.norm(rotation_axis)
-    a_hat = jnp.array([[0., -a_norm[2], a_norm[1]],
-                       [a_norm[2], 0., -a_norm[0]],
-                       [-a_norm[1], a_norm[0], 0.]])
-    return a_hat
+    zero = jnp.zeros((), dtype=rotation_axis.dtype)
+    # Build the matrix from the axis dtype. ``jnp.array`` of Python floats
+    # becomes float64 when x64 is on, which would promote a float32 mesh.
+    return jnp.stack([
+        jnp.stack([zero, -a_norm[2], a_norm[1]]),
+        jnp.stack([a_norm[2], zero, -a_norm[0]]),
+        jnp.stack([-a_norm[1], a_norm[0], zero]),
+    ])
 
 
 @jax.jit
 def evaluate_rotation_matrix(rotation_matrix: Float[Array, "3 3"], theta: float) -> Float[Array, "3 3"]:
-    return jnp.eye(3) + jnp.sin(theta) * rotation_matrix + (1 - jnp.cos(theta)) * jnp.matmul(rotation_matrix,
-                                                                                             rotation_matrix)
+    dtype = rotation_matrix.dtype
+    theta = jnp.asarray(theta, dtype=dtype)
+    return (jnp.eye(3, dtype=dtype)
+            + jnp.sin(theta) * rotation_matrix
+            + (jnp.asarray(1.0, dtype=dtype) - jnp.cos(theta)) * jnp.matmul(rotation_matrix, rotation_matrix))
 
 
 @jax.jit
 def rotation_matrix_prim(rotation_axis: Float[Array, "3"]) -> Float[Array, "3 3"]:
+    rotation_axis = jnp.asarray(rotation_axis)
     a_norm = rotation_axis / jnp.linalg.norm(rotation_axis)
-    a_hat = jnp.array([[0., -a_norm[2], a_norm[1]],
-                       [a_norm[2], 0., -a_norm[0]],
-                       [-a_norm[1], a_norm[0], 0.]])
-    return a_hat
+    zero = jnp.zeros((), dtype=rotation_axis.dtype)
+    return jnp.stack([
+        jnp.stack([zero, -a_norm[2], a_norm[1]]),
+        jnp.stack([a_norm[2], zero, -a_norm[0]]),
+        jnp.stack([-a_norm[1], a_norm[0], zero]),
+    ])
 
 
 @jax.jit
 def evaluate_rotation_matrix_prim(rotation_matrix_grad: Float[Array, "3 3"], theta: float) -> Float[Array, "3 3"]:
-    return jnp.cos(theta) * rotation_matrix_grad + jnp.sin(theta) * jnp.matmul(rotation_matrix_grad,
-                                                                               rotation_matrix_grad)
+    dtype = rotation_matrix_grad.dtype
+    theta = jnp.asarray(theta, dtype=dtype)
+    return (jnp.cos(theta) * rotation_matrix_grad
+            + jnp.sin(theta) * jnp.matmul(rotation_matrix_grad, rotation_matrix_grad))
 
 
 @jax.jit
@@ -593,14 +647,15 @@ def cast_to_normal_plane(vectors: jnp.ndarray, los_vector: jnp.ndarray) -> jnp.n
     Returns:
         (..., 2) array of 2D coordinates in an orthonormal basis of the plane.
     """
-    eps = 1e-12
+    dtype = los_vector.dtype
+    eps = jnp.asarray(1e-12, dtype=dtype)
 
     # Normalize LOS safely
     n = los_vector / (jnp.linalg.norm(los_vector) + eps)  # (3,)
 
     # Choose a reference axis not parallel to n
-    ez = jnp.array([0.0, 0.0, 1.0], dtype=_float_dtype())
-    ex = jnp.array([1.0, 0.0, 0.0], dtype=_float_dtype())
+    ez = jnp.array([0.0, 0.0, 1.0], dtype=dtype)
+    ex = jnp.array([1.0, 0.0, 0.0], dtype=dtype)
 
     # If |n·ez| < 0.99 use ez, else fall back to ex
     use_ez = jnp.abs(jnp.dot(n, ez)) < 0.99

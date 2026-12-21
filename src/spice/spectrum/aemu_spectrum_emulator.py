@@ -10,6 +10,7 @@ import warnings
 from spice.spectrum.flux_limb_darkening import apply_flux_limb_darkening
 from spice.spectrum.solar_parameters import SOLAR_PARAMETERS, solar_value
 from spice.spectrum.spectrum_emulator import SpectrumEmulator
+from spice.utils.dtypes import hybrid_precision_enabled, wavelength_dtype, wavelength_offload_enabled
 
 
 def _lazy_import_astro_emulators_toolkit():
@@ -570,6 +571,7 @@ class IntensityPretrainedAemuSpectrumEmulator(PretrainedAemuSpectrumEmulator):
         # Output leaf name in the bundle's output tree. The training script
         # writes the two intensity channels under "flux".
         self._output_leaf = "flux"
+        self._hybrid_weights = None
 
     def _splice_mu(self, parameters: ArrayLike, mu: ArrayLike) -> ArrayLike:
         """Return a (n_p+1,) array with ``mu`` inserted at ``self._mu_pos``,
@@ -582,12 +584,44 @@ class IntensityPretrainedAemuSpectrumEmulator(PretrainedAemuSpectrumEmulator):
             params[self._mu_pos :],
         ])
 
+    def _model_name(self) -> Optional[str]:
+        cfg = getattr(self.emulator, "cfg", None)
+        model = getattr(cfg, "model", None)
+        name = getattr(model, "name", None)
+        return str(name) if name is not None else None
+
+    def _wavelength_array(self, log_wavelengths: ArrayLike) -> ArrayLike:
+        """Keep wavelength-conditioned inputs in float64 when x64 is on."""
+        wavelengths = jnp.asarray(log_wavelengths)
+        if not jax.config.jax_enable_x64:
+            return wavelengths
+        target = wavelength_dtype()
+        if wavelengths.dtype != target:
+            if hybrid_precision_enabled():
+                warnings.warn(
+                    "Hybrid precision keeps aemu wavelengths in float64. The "
+                    "supplied grid was float32, so digits lost before this call "
+                    "cannot be recovered.",
+                    stacklevel=3,
+                )
+            wavelengths = wavelengths.astype(target)
+        return wavelengths
+
+    def _hybrid_intensity(self, log_wavelengths, mu, parameters) -> ArrayLike:
+        from spice.spectrum.tpayne_fast import extract_weights, hybrid_reference_forward
+        if self._hybrid_weights is None:
+            self._hybrid_weights = extract_weights(self)
+        return hybrid_reference_forward(
+            self._hybrid_weights, log_wavelengths, mu, parameters
+        )
+
     def _intensity_at_mu(
         self,
         log_wavelengths: ArrayLike,
         parameters_with_mu: ArrayLike,
     ) -> ArrayLike:
         """Run the bundle once; return ``(n_w, 2)`` linear intensity."""
+        log_wavelengths = self._wavelength_array(log_wavelengths)
         x_physical = {
             "parameters": jnp.atleast_2d(parameters_with_mu),
             "wavelengths": jnp.atleast_2d(log_wavelengths),
@@ -616,6 +650,11 @@ class IntensityPretrainedAemuSpectrumEmulator(PretrainedAemuSpectrumEmulator):
         """Specific intensity at angle ``mu``. ``mu`` is an explicit input
         parameter of the bundle, so the network already encodes the full
         I(μ, λ, θ) dependence — no external limb-darkening law is needed."""
+        log_wavelengths = self._wavelength_array(log_wavelengths)
+        # The fused Payne weights are the only hybrid forward this wrapper
+        # knows how to extract. Other intensity bundles keep the toolkit apply.
+        if wavelength_offload_enabled() and self._model_name() == "transformer_payne":
+            return self._hybrid_intensity(log_wavelengths, mu, parameters)
         full_parameters = self._splice_mu(parameters, mu)
         return self._intensity_at_mu(log_wavelengths, full_parameters)
 
@@ -632,13 +671,28 @@ class IntensityPretrainedAemuSpectrumEmulator(PretrainedAemuSpectrumEmulator):
         roots, weights = np.polynomial.legendre.leggauss(mus_number)
         roots = (roots + 1) / 2  # map [-1, 1] -> [0, 1]
         weights = weights / 2
-        roots_j = jnp.asarray(roots)
-        weights_j = jnp.asarray(weights)
-        # vmap intensity over mu; broadcast μ·w against the (n_w, 2) channels.
+        # Keep the quadrature in the intensity dtype. Under x64, jnp.asarray on
+        # the NumPy nodes is float64, and multiplying a float32 Metal intensity
+        # by those nodes promotes the product to float64.
+        from spice.utils.dtypes import float_dtype
         per_mu = jax.vmap(self.intensity, in_axes=(None, 0, None))(
-            log_wavelengths, roots_j, parameters
+            log_wavelengths, jnp.asarray(roots, dtype=float_dtype()), parameters
         )
-        return 2 * jnp.pi * jnp.sum(
+        dtype = per_mu.dtype
+        roots_j = jnp.asarray(roots, dtype=dtype)
+        weights_j = jnp.asarray(weights, dtype=dtype)
+        flux = jnp.asarray(2.0 * np.pi, dtype=dtype) * jnp.sum(
             per_mu * roots_j[:, None, None] * weights_j[:, None, None],
             axis=0,
         )
+        # Public flux stays in the wavelength dtype. Finish that cast on the
+        # CPU so a Mac GPU never has to hold the float64 result.
+        if jax.config.jax_enable_x64:
+            from spice.utils.dtypes import cpu_device, wavelength_dtype
+            target = wavelength_dtype()
+            cpu = cpu_device()
+            if cpu is not None:
+                flux = jax.device_put(flux, cpu)
+            if flux.dtype != target:
+                flux = flux.astype(target)
+        return flux

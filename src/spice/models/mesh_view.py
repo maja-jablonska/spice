@@ -9,6 +9,19 @@ import jaxkd as jk
 from jaxtyping import Array, Float
 from spice.utils.dtypes import float_dtype as _float_dtype
 
+
+def _jaxkd_points(points):
+    """jaxkd seeds its search radius with ``jnp.asarray(jnp.inf)``.
+
+    Under x64 that scalar is float64, so a float32 hybrid mesh makes the
+    tree-traversal ``lax.cond`` branches disagree. Neighbour indices do not
+    need the mesh dtype; cast the query points to the x64 default instead.
+    """
+    if jax.config.jax_enable_x64:
+        return jnp.asarray(points, dtype=jnp.float64)
+    return points
+
+
 @jax.jit
 def point_in_triangle(pt, tri_verts):  # tri_verts: (3,2)
     a, b, c = tri_verts[0], tri_verts[1], tri_verts[2]
@@ -84,7 +97,6 @@ def find_triangle_counts(points_in_circles_mask, triangle_to_gridpts_mask):
     return counts_C
 
 
-@jax.jit
 def get_mesh_view(mesh: MeshModel, los_vector: Float[Array, "3"]) -> MeshModel:
     """Set the observer direction while preserving the physical rotation axis.
 
@@ -105,6 +117,11 @@ def get_mesh_view(mesh: MeshModel, los_vector: Float[Array, "3"]) -> MeshModel:
     # The observer direction must not change the physical rotation axis or
     # velocity field, even when that axis equals the construction default.
     # To choose an equator-on default, set the LOS before calling add_rotation.
+    return _get_mesh_view(mesh, jnp.asarray(los_vector, dtype=mesh.los_vector.dtype))
+
+
+@jax.jit
+def _get_mesh_view(mesh: MeshModel, los_vector: Float[Array, "3"]) -> MeshModel:
     return mesh._replace(los_vector=los_vector)
 
 
@@ -123,13 +140,14 @@ def _visible_area(vertices1: Float[Array, "n1 2"], vertices2: Float[Array, "n2 2
         (i.e. occluded) area, not the area left visible; it is 0 when the
         polygons do not overlap.
     """
-    clipped = clip(vertices1, vertices2)  # (n_clipped, 3)
+    clipped = jnp.asarray(clip(vertices1, vertices2), dtype=vertices1.dtype)  # (n_clipped, 3)
     
     # Create mask for valid vertices (1=valid, 0=NaN)
     mask = ~jnp.any(jnp.isnan(clipped), axis=1)  # (n_clipped,)
     
     # Replace NaN values with zeros for safe calculations
-    clipped_safe = jnp.where(jnp.isnan(clipped), 0.0, clipped)  # (n_clipped, 3)
+    dtype = vertices1.dtype
+    clipped_safe = jnp.where(jnp.isnan(clipped), jnp.asarray(0.0, dtype=dtype), clipped)  # (n_clipped, 3)
     
     # Get coordinates about the mean valid vertex (the area is translation
     # invariant; this keeps float32 from cancelling large absolute products)
@@ -141,7 +159,7 @@ def _visible_area(vertices1: Float[Array, "n1 2"], vertices2: Float[Array, "n2 2
     # Calculate contribution for each edge pair, masked by validity
     terms = (x * y[next_idx] - x[next_idx] * y) * mask * mask[next_idx]  # (n_clipped,)
     
-    return 0.5 * jnp.abs(jnp.sum(terms))  # scalar
+    return jnp.asarray(0.5, dtype=dtype) * jnp.abs(jnp.sum(terms))  # scalar
 
 
 def visible_area(vertices1: Float[Array, "n1 2"], vertices2: Float[Array, "n2 2"]) -> Float[Array, ""]:
@@ -162,7 +180,7 @@ def visible_area(vertices1: Float[Array, "n1 2"], vertices2: Float[Array, "n2 2"
     nan2 = jnp.any(jnp.isnan(vertices2))
     return jax.lax.cond(
         nan1 | nan2,
-        lambda _: 0.0,
+        lambda _: jnp.asarray(0.0, dtype=vertices1.dtype),
         lambda _: _visible_area(vertices1, vertices2),
         operand=None
     )
@@ -199,12 +217,12 @@ def _resolve_occlusion(m_occluded: MeshModel, m_occluder: MeshModel, n_neighbors
     # the search and under-counts occlusion by 2-3%.  Displacing them keeps the
     # shapes static, so this stays jit-safe.
     occluder_front = m_occluder.mus > 0  # (n_faces2,)
-    far_away = jnp.max(jnp.abs(m_occluder_centers)) * 1e3 + 1e3
+    far_away = jnp.max(jnp.abs(m_occluder_centers)) * jnp.asarray(1e3, dtype=m_occluder_centers.dtype) + jnp.asarray(1e3, dtype=m_occluder_centers.dtype)
     m_occluder_query_centers = jnp.where(
         occluder_front[:, None], m_occluder_centers, far_away
     )
     neighbours, _ = jk.build_and_query(
-        m_occluder_query_centers, m_occluded_centers,
+        _jaxkd_points(m_occluder_query_centers), _jaxkd_points(m_occluded_centers),
         k=min(n_neighbors, m_occluder_faces.shape[0]),
     )
     valid_indices = (neighbours >= 0) & (neighbours < m_occluder_faces.shape[0])
@@ -224,15 +242,16 @@ def _resolve_occlusion(m_occluded: MeshModel, m_occluder: MeshModel, n_neighbors
     occlusions = v_total_visible_area(occluded_vertices, occluder_vertices)
     # Keep validity separate from the integer indices. NaN-to-integer casts
     # can select a real triangle, introducing face-order-dependent overlaps.
-    occlusions = jnp.where(neighbour_mask, occlusions, 0.0)
+    occlusions = jnp.where(neighbour_mask, occlusions, jnp.asarray(0.0, dtype=occlusions.dtype))
 
     # Sum occlusions from all neighbours for each occluded face
     total_occlusion = jnp.sum(occlusions, axis=1)  # (n_faces1,)
 
     # Back-facing targets cannot contribute; keep the occlusion of every
     # visible face, bounded by its own projected area.
+    zero = jnp.asarray(0.0, dtype=total_occlusion.dtype)
     return jnp.where(occluded_visible_mask,
-                     jnp.clip(total_occlusion, 0., m_occluded.cast_areas), 0.)
+                     jnp.clip(total_occlusion, zero, m_occluded.cast_areas), zero)
 
 
 @partial(jax.jit, static_argnums=(2,))
@@ -257,12 +276,12 @@ def _resolve_occlusion_from_occluder(m_occluded: MeshModel, m_occluder: MeshMode
     m_occluder_faces = m_occluder.faces.astype(int)
 
     # Back-facing occluded faces cannot be hidden; push them out of the query.
-    far_away = jnp.max(jnp.abs(m_occluded_centers)) * 1e3 + 1e3
+    far_away = jnp.max(jnp.abs(m_occluded_centers)) * jnp.asarray(1e3, dtype=m_occluded_centers.dtype) + jnp.asarray(1e3, dtype=m_occluded_centers.dtype)
     m_occluded_query_centers = jnp.where(
         occluded_visible_mask[:, None], m_occluded_centers, far_away
     )
     neighbours, _ = jk.build_and_query(
-        m_occluded_query_centers, m_occluder_centers,
+        _jaxkd_points(m_occluded_query_centers), _jaxkd_points(m_occluder_centers),
         k=min(n_neighbors, n_occluded),
     )  # (n_occluder, k) indices of occluded faces
     valid_indices = (neighbours >= 0) & (neighbours < n_occluded)
@@ -279,15 +298,29 @@ def _resolve_occlusion_from_occluder(m_occluded: MeshModel, m_occluder: MeshMode
     occluder_vertices = m_occluder.cast_vertices[m_occluder_faces]              # (n_occluder, 3, 3)
     occluded_vertices = m_occluded.cast_vertices[m_occluded_faces[neighbours]]  # (n_occluder, k, 3, 3)
     overlaps = v_total_visible_area(occluder_vertices, occluded_vertices)       # (n_occluder, k)
-    overlaps = jnp.where(pair_mask, overlaps, 0.0)
+    overlaps = jnp.where(pair_mask, overlaps, jnp.asarray(0.0, dtype=overlaps.dtype))
 
     total_occlusion = jnp.zeros(n_occluded, dtype=overlaps.dtype).at[neighbours.ravel()].add(
         overlaps.ravel())
+    zero = jnp.asarray(0.0, dtype=total_occlusion.dtype)
     return jnp.where(occluded_visible_mask,
-                     jnp.clip(total_occlusion, 0., m_occluded.cast_areas), 0.)
+                     jnp.clip(total_occlusion, zero, m_occluded.cast_areas), zero)
 
 
 @partial(jax.jit, static_argnames=("n_neighbors", "from_occluder"))
+def _resolve_occlusion_model(m_occluded: MeshModel, m_occluder: MeshModel, n_neighbors: int,
+                             from_occluder: bool = False) -> MeshModel:
+    m_occluder_center_z = cast_to_los(m_occluder.center, m_occluder.los_vector)
+    m_occluded_center_z = cast_to_los(m_occluded.center, m_occluded.los_vector)
+    resolve = _resolve_occlusion_from_occluder if from_occluder else _resolve_occlusion
+    o = jax.lax.cond(jnp.all(m_occluder_center_z>m_occluded_center_z),
+                     lambda: resolve(m_occluded, m_occluder, n_neighbors),
+                     lambda: jnp.zeros_like(m_occluded.occluded_areas, dtype=_float_dtype()))
+    return m_occluded._replace(
+        occluded_areas=o
+    )
+
+
 def resolve_occlusion(m_occluded: MeshModel, m_occluder: MeshModel, n_neighbors: int,
                       from_occluder: bool = False) -> MeshModel:
     """Calculate the occlusion of m_occluded by m_occluder
@@ -307,12 +340,6 @@ def resolve_occlusion(m_occluded: MeshModel, m_occluder: MeshModel, n_neighbors:
     Returns:
         MeshModel: m1 with updated visible areas
     """
-    m_occluder_center_z = cast_to_los(m_occluder.center, m_occluder.los_vector)
-    m_occluded_center_z = cast_to_los(m_occluded.center, m_occluded.los_vector)
-    resolve = _resolve_occlusion_from_occluder if from_occluder else _resolve_occlusion
-    o = jax.lax.cond(jnp.all(m_occluder_center_z>m_occluded_center_z),
-                     lambda: resolve(m_occluded, m_occluder, n_neighbors),
-                     lambda: jnp.zeros_like(m_occluded.occluded_areas, dtype=_float_dtype()))
-    return m_occluded._replace(
-        occluded_areas=o
-    )
+    from spice.utils.dtypes import call_with_cpu_float64
+    return call_with_cpu_float64(
+        _resolve_occlusion_model, m_occluded, m_occluder, n_neighbors, from_occluder)

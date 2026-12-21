@@ -6,11 +6,13 @@ from jax.scipy.integrate import trapezoid
 from typing import Callable, Optional
 from spice.models import MeshModel
 import math
+import warnings
 from functools import partial
 from spice.spectrum.utils import ERG_S_TO_W
 from spice.spectrum.filter import Filter
 from spice.spectrum.wavelength_coverage import warn_if_outside_emulator_range, warn_if_passband_uncovered
 from spice.constants import C_KM_S, SOLAR_RAD_CM
+from spice.utils.dtypes import hybrid_precision_enabled, wavelength_dtype
 
 from jaxtyping import Array, Float
 
@@ -54,18 +56,46 @@ def _resolve_wavelength_chunk_size(wavelengths_chunk_size, n_wavelengths: int) -
 C: float = C_KM_S  # km/s
 SOL_RAD_CM = SOLAR_RAD_CM  # cm
 
+
+def _as_synthesis_wavelengths(log_wavelengths):
+    """Keep hybrid-precision synthesis wavelengths in the float64 wavelength dtype.
+
+    A float32 grid has already lost the digits that wavelength-conditioned aemu
+    encodings need, so the cast cannot recover them. Warn in that case.
+    """
+    wavelengths = jnp.asarray(log_wavelengths)
+    if not hybrid_precision_enabled():
+        return wavelengths
+    target = wavelength_dtype()
+    if wavelengths.dtype != target:
+        warnings.warn(
+            "Hybrid precision keeps synthesis wavelengths in float64. The "
+            "supplied grid was float32, so digits lost before this call cannot "
+            "be recovered. Build the wavelength grid after enabling x64.",
+            stacklevel=3,
+        )
+        wavelengths = wavelengths.astype(target)
+    return wavelengths
+
 # Map an OBSERVED wavelength (in Angstroms) to the REST-frAME wavelength at
 # which the emitter's spectrum must be sampled: lambda_rest = lambda_obs / (1 + vrad/C).
 # vrad is in km/s (positive = receding, matching ``MeshModel.los_velocities``),
 # C is speed of light in km/s. A receding patch therefore imprints its rest-frame
 # features redward of their rest wavelengths (lambda_obs = lambda_rest * (1 + vrad/C)).
-# Cast the velocity-derived term back to the wavelength dtype so that callers
-# who mix float32 wavelengths with float64 mesh state (e.g. when
-# ``jax_enable_x64`` is on) don't end up with branches of ``lax.cond`` that
-# disagree on dtype.
-apply_vrad = lambda x, vrad: x / (1.0 + (vrad / C).astype(x.dtype))
-# Same mapping for log10 of wavelengths (log10 of Angstroms)
-apply_vrad_log = lambda x, vrad: x - jnp.log10(vrad / C + 1).astype(x.dtype)
+# Promote the velocity to the wavelength dtype before the shift. Computing
+# ``vrad / C`` in float32 and casting afterwards loses the wavelength precision
+# that wavelength-conditioned aemu bundles need. Matching dtypes also keeps the
+# two ``lax.cond`` branches in agreement when mesh state and wavelengths differ.
+def apply_vrad(x, vrad):
+    x = jnp.asarray(x)
+    vrad = jnp.asarray(vrad, dtype=x.dtype)
+    return x / (1.0 + vrad / C)
+
+
+def apply_vrad_log(x, vrad):
+    x = jnp.asarray(x)
+    vrad = jnp.asarray(vrad, dtype=x.dtype)
+    return x - jnp.log10(vrad / C + 1.0)
 # Vectorized version that applies Doppler shift to all wavelengths for each velocity
 v_apply_vrad = jax.jit(jax.vmap(apply_vrad, in_axes=(None, 0)))
 
@@ -310,6 +340,7 @@ def simulate_observed_flux(intensity_fn: Callable[[Float[Array, "n_wavelengths"]
         channels — [flux, continuum] for the grid interpolators; ``Blackbody`` duplicates
         its intensity into both. Units are erg/s/cm^2/Å.
     """
+    log_wavelengths = _as_synthesis_wavelengths(log_wavelengths)
     warn_if_outside_emulator_range(intensity_fn, log_wavelengths)
     if ld_law is not None or ld_coeffs is not None:
         # ``LdBoundIntensity`` hashes by (intensity_fn, ld_law, coeffs values)
@@ -318,15 +349,22 @@ def simulate_observed_flux(intensity_fn: Callable[[Float[Array, "n_wavelengths"]
         from spice.spectrum.flux_limb_darkening import LdBoundIntensity
         intensity_fn = LdBoundIntensity(intensity_fn, ld_law, ld_coeffs)
 
-    return _simulate_observed_flux_impl(intensity_fn,
-                                        m,
-                                        log_wavelengths,
-                                        distance,
-                                        chunk_size,
-                                        _resolve_wavelength_chunk_size(
-                                            wavelengths_chunk_size,
-                                            jnp.shape(log_wavelengths)[0]),
-                                        disable_doppler_shift)
+    def _run(intensity_fn, m, log_wavelengths, distance, chunk_size,
+             wavelengths_chunk_size, disable_doppler_shift):
+        return _simulate_observed_flux_impl(
+            intensity_fn, m, log_wavelengths, distance, chunk_size,
+            wavelengths_chunk_size, disable_doppler_shift)
+
+    wavelengths_chunk_size = _resolve_wavelength_chunk_size(
+        wavelengths_chunk_size, jnp.shape(log_wavelengths)[0])
+    from spice.utils.dtypes import call_with_cpu_float64_keep_host, float64_host_device
+    if float64_host_device(m) is not None:
+        # Wavelength grids stay float64. Finish the spectrum on the CPU.
+        return call_with_cpu_float64_keep_host(
+            _run, intensity_fn, m, log_wavelengths, distance, chunk_size,
+            wavelengths_chunk_size, disable_doppler_shift)
+    return _run(intensity_fn, m, log_wavelengths, distance, chunk_size,
+                wavelengths_chunk_size, disable_doppler_shift)
 
 
 @partial(jax.jit, static_argnums=(0, 5))
@@ -477,6 +515,7 @@ def simulate_monochromatic_luminosity(flux_fn: Callable[[Float[Array, "n_wavelen
     """
     # Checked here, outside the jit: inside it the wavelengths are tracers and
     # the check is skipped (this function used to be jitted and never warned).
+    log_wavelengths = _as_synthesis_wavelengths(log_wavelengths)
     warn_if_outside_emulator_range(flux_fn, log_wavelengths)
     return _simulate_monochromatic_luminosity_impl(flux_fn,
                                                    m,
@@ -516,6 +555,7 @@ def luminosity(flux_fn: Callable[[Float[Array, "n_wavelengths"], Float[Array, "n
         float: Luminosity integrated over the supplied wavelength range [erg/s]
     """
     # checked here, outside the jit: inside it the wavelengths are tracers
+    wavelengths = _as_synthesis_wavelengths(wavelengths)
     warn_if_outside_emulator_range(flux_fn, jnp.log10(wavelengths))
     return _luminosity_impl(flux_fn, model, wavelengths, chunk_size, wavelengths_chunk_size)
 

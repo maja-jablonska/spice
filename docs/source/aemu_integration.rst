@@ -16,12 +16,27 @@ Install with:
 
 .. important::
 
-   TransformerPayne bundles handle wavelengths in float64, so enable 64-bit JAX before
-   importing SPICE: ``export JAX_ENABLE_X64=1``, or
-   ``jax.config.update("jax_enable_x64", True)`` at the top of the script. Bundles trained
-   with ``astro-emulators-toolkit`` 0.2, such as the emulator of the SPICE paper,
-   ``mjablonska/TPayne-spice-harps-interp`` (inputs ``teff``, ``logg``, ``feh``, ``vmicro``, the
-   six abundance offsets and ``mu``), need toolkit 0.2 or newer.
+   Wavelength-conditioned aemu bundles, including the SPICE paper emulator
+   ``mjablonska/TPayne-spice-harps-interp``, handle wavelengths in float64.
+   Enable 64-bit JAX before importing SPICE: ``export JAX_ENABLE_X64=1``, or
+   ``jax.config.update("jax_enable_x64", True)`` at the top of the script.
+   Bundles trained with ``astro-emulators-toolkit`` 0.2 need toolkit 0.2 or
+   newer. The paper bundle takes ``teff``, ``logg``, ``feh``, ``vmicro``, the
+   six abundance offsets and ``mu``.
+
+   Hybrid precision is off by default. SPICE turns it on only when the
+   default device cannot run float64, or when the caller opts in with
+   ``enable_hybrid_precision()``. A Mac GPU that is visible beside a CPU
+   default device does not turn it on; SPICE warns and leaves meshes in
+   float64. Apple GPUs cannot run float64, while these bundles still need
+   float64 wavelengths. Hybrid precision keeps those wavelengths and the
+   Doppler shift in float64, builds the mesh in float32, encodes wavelengths
+   on the CPU, and runs the float32 network on the GPU.
+   Start the process with both backends, for example ``JAX_PLATFORMS=cpu,mtl``,
+   and enable x64 before constructing meshes. Then call
+   ``enable_hybrid_precision()`` if the default device is still the CPU.
+   On CPU and NVIDIA GPUs the usual precision rule stays in force: float32 by
+   default, float64 after ``jax_enable_x64``.
 
 .. note::
 

@@ -5,6 +5,7 @@ from .phoebe_utils import Component, PhoebeConfig, PHOEBE_AVAILABLE
 from typing import List, Optional, Dict
 from collections import namedtuple
 import numpy as np
+import jax.numpy as jnp
 
 from spice.constants import SOLAR_RAD_CM as R_SOL_CM, DAY_TO_S
 
@@ -264,10 +265,12 @@ class PhoebeModel(Model, namedtuple("PhoebeModel",
             center = np.zeros(3)
             orbital_velocity = np.zeros(3)
 
+        from spice.utils.dtypes import float_dtype
+        dtype = float_dtype()
         return PhoebeModel.__new__(cls,
                                    time=time,
-                                   mass=phoebe_config.get_quantity('mass', component=component),
-                                   radius=radius,
+                                   mass=jnp.asarray(phoebe_config.get_quantity('mass', component=component), dtype=dtype),
+                                   radius=jnp.asarray(radius, dtype=dtype),
                                    center=center,
                                    d_vertices=phoebe_config.get_mesh_projected_vertices(time, component),
                                    d_cast_vertices=phoebe_config.get_mesh_projected_vertices(time, component),
@@ -276,10 +279,10 @@ class PhoebeModel(Model, namedtuple("PhoebeModel",
                                    d_mus=mus,
                                    d_log_gs=log_gs,
                                    d_cast_areas=phoebe_config.get_projected_areas(time, component),
-                                   rotation_velocity=lin_velocity,
+                                   rotation_velocity=jnp.asarray(lin_velocity, dtype=dtype),
                                    center_velocities=phoebe_config.get_center_velocities(time, component),
                                    rotation_axis=rotation_axis,
                                    parameters=_stack_per_element(params, mus.shape[0]),
                                    los_vector=los_vector,
-                                   orbital_velocity=orbital_velocity
+                                   orbital_velocity=jnp.asarray(orbital_velocity, dtype=dtype)
                                    )

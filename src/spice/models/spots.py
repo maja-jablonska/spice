@@ -36,7 +36,9 @@ v_cartesian_distance = jax.jit(jax.vmap(__cartesian_distance, in_axes=(0, 0, 0, 
 
 def sigmoid(x: float, smoothness: float) -> Array:
     # Apply the sigmoid function
-    return 1 / (1 + jnp.exp(-smoothness * x))
+    dtype = jnp.result_type(x, smoothness)
+    one = jnp.asarray(1.0, dtype=dtype)
+    return one / (one + jnp.exp(-smoothness * x))
 
 
 @jax.jit
@@ -72,15 +74,24 @@ def generate_spherical_spot(d_centers: Float[Array, "n_mesh_elements 3"],
     membership and edge smoothness.
     """
     
-    smoothness = jnp.clip(smoothness, 0.0, 1.0)
+    dtype = d_centers.dtype
+    smoothness = jnp.clip(jnp.asarray(smoothness, dtype=dtype),
+                          jnp.asarray(0.0, dtype=dtype),
+                          jnp.asarray(1.0, dtype=dtype))
+    mesh_radius = jnp.asarray(mesh_radius, dtype=dtype)
+    spot_center_theta = jnp.asarray(spot_center_theta, dtype=dtype)
+    spot_center_phi = jnp.asarray(spot_center_phi, dtype=dtype)
+    spot_radius = jnp.asarray(spot_radius, dtype=dtype)
+    parameter_diff = jnp.asarray(parameter_diff, dtype=dtype)
 
     spot_center_x, spot_center_y, spot_center_z = __spherical_to_cartesian(spot_center_theta, spot_center_phi,
                                                                            mesh_radius)
     if frame_axis is not None:
         # theta/phi are colatitude/longitude about the rotation axis; map the
         # frame-local centre back to mesh coordinates.
+        frame_axis = jnp.asarray(frame_axis, dtype=dtype)
         spot_center_x, spot_center_y, spot_center_z = rotation_axis_frame(frame_axis) @ jnp.array(
-            [spot_center_x, spot_center_y, spot_center_z])
+            [spot_center_x, spot_center_y, spot_center_z], dtype=dtype)
 
     # Calculate distance from the spot center
     distances = v_cartesian_distance(d_centers[:, 0], d_centers[:, 1], d_centers[:, 2],
@@ -88,26 +99,32 @@ def generate_spherical_spot(d_centers: Float[Array, "n_mesh_elements 3"],
 
     # Both quantities must be chord lengths. An angular radius alpha spans
     # a chord of 2 R sin(alpha/2), rather than the arc length R alpha.
-    angular_radius = jnp.deg2rad(jnp.clip(spot_radius, 0., 180.))
-    chord_radius = 2. * mesh_radius * jnp.sin(angular_radius / 2.)
+    angular_radius = jnp.deg2rad(jnp.clip(spot_radius, jnp.asarray(0.0, dtype=dtype),
+                                          jnp.asarray(180.0, dtype=dtype)))
+    chord_radius = jnp.asarray(2.0, dtype=dtype) * mesh_radius * jnp.sin(angular_radius / jnp.asarray(2.0, dtype=dtype))
     distance_from_edge = chord_radius - distances
 
     # Apply smoothness to interpolate values at the spot's edge
     # Use a small fraction of mesh radius for scaling, but ensure it's not too small
-    scale_factor = jnp.maximum(0.01 * mesh_radius, 1e-6)
+    scale_factor = jnp.maximum(jnp.asarray(0.01, dtype=dtype) * mesh_radius,
+                               jnp.asarray(1e-6, dtype=dtype))
     # Clip distance_from_edge to prevent numerical issues with very large negative values
-    normalized_distance = jnp.clip(distance_from_edge / scale_factor, -100.0, 100.0)
+    normalized_distance = jnp.clip(distance_from_edge / scale_factor,
+                                   jnp.asarray(-100.0, dtype=dtype),
+                                   jnp.asarray(100.0, dtype=dtype))
     
     # Invert smoothness parameter so 0.0 is sharp (high sigmoid slope) and 1.0 is smooth (low sigmoid slope).
     # Smoothness [0, 1] maps to a sigmoid slope of [1, 0.01] per 0.01 R of distance from the edge.
     # With the +-100 clip below, smoothness near 1 spreads the spot over the whole star
     # (s = 1 keeps only 0.27-0.73 of the contrast anywhere); use s <~ 0.9 for a localised spot.
-    adjusted_smoothness = (1.0 - smoothness) + 0.01 * smoothness
+    adjusted_smoothness = (jnp.asarray(1.0, dtype=dtype) - smoothness) + jnp.asarray(0.01, dtype=dtype) * smoothness
     differences = sigmoid(normalized_distance, adjusted_smoothness) * parameter_diff
 
     # Degenerate caps have exact empty/full coverage, including their poles.
-    return jnp.where(spot_radius <= 0., 0.,
-                     jnp.where(spot_radius >= 180., parameter_diff, differences))
+    zero = jnp.asarray(0.0, dtype=dtype)
+    return jnp.where(spot_radius <= zero, zero,
+                     jnp.where(spot_radius >= jnp.asarray(180.0, dtype=dtype),
+                               parameter_diff, differences)).astype(dtype)
 
 
 generate_spherical_spots = jax.jit(jax.vmap(generate_spherical_spot, in_axes=(None, None,
@@ -119,10 +136,11 @@ def _add_spherical_harmonic_spot(mesh: MeshModel,
                                  m_order: int, l_degree: int,
                                  param_delta: float,
                                  param_index: int) -> MeshModel:
+    dtype = mesh.parameters.dtype
     spot_parameters = spherical_harmonic_with_tilt(
-        m_order, l_degree, mesh.d_centers, frame_axis=mesh.rotation_axis) * param_delta
+        m_order, l_degree, mesh.d_centers, frame_axis=mesh.rotation_axis) * jnp.asarray(param_delta, dtype=dtype)
     return mesh._replace(parameters=mesh.parameters.at[:, param_index].set(
-        mesh.parameters[:, param_index] + spot_parameters))
+        mesh.parameters[:, param_index] + spot_parameters.astype(dtype)))
     
     
 @jax.jit
@@ -132,10 +150,11 @@ def _add_spherical_harmonic_spot_with_tilt(mesh: MeshModel,
                                  param_index: int,
                                  tilt_axis: ArrayLike = jnp.array([0., 0., 1.]),
                                  tilt_angle: float = 0.) -> MeshModel:
+    dtype = mesh.parameters.dtype
     spot_parameters = spherical_harmonic_with_tilt(m_order, l_degree, mesh.d_centers, tilt_axis, tilt_angle,
-                                                   frame_axis=mesh.rotation_axis) * param_delta
+                                                   frame_axis=mesh.rotation_axis) * jnp.asarray(param_delta, dtype=dtype)
     return mesh._replace(parameters=mesh.parameters.at[:, param_index].set(
-        mesh.parameters[:, param_index] + spot_parameters))
+        mesh.parameters[:, param_index] + spot_parameters.astype(dtype)))
 
 
 def add_spherical_harmonic_spot(mesh: MeshModel,
@@ -182,10 +201,14 @@ def add_spherical_harmonic_spot(mesh: MeshModel,
         if jnp.any(jnp.greater(m_order, l_degree)):
             raise ValueError("m must be lesser or equal to l.")
 
+    from spice.utils.dtypes import call_with_cpu_float64
     if tilt_axis is not None:
         tilt_angle = 0.0 if tilt_angle is None else tilt_angle
-        return _add_spherical_harmonic_spot_with_tilt(mesh, m_order, l_degree, param_delta, param_index, tilt_axis, tilt_angle)
-    return _add_spherical_harmonic_spot(mesh, m_order, l_degree, param_delta, param_index)
+        return call_with_cpu_float64(
+            _add_spherical_harmonic_spot_with_tilt, mesh, m_order, l_degree,
+            param_delta, param_index, tilt_axis, tilt_angle)
+    return call_with_cpu_float64(
+        _add_spherical_harmonic_spot, mesh, m_order, l_degree, param_delta, param_index)
 
 
 @jax.jit
@@ -238,8 +261,16 @@ def add_spot(mesh: MeshModel,
     if isinstance(mesh, PhoebeModel):
         raise ValueError("PHOEBE models are read-only.")
     else:
-        return _add_spot(mesh, spot_center_theta, spot_center_phi, spot_radius,
-                         parameter_delta, parameter_index, smoothness)
+        dtype = mesh.d_centers.dtype
+        return _add_spot(
+            mesh,
+            jnp.asarray(spot_center_theta, dtype=dtype),
+            jnp.asarray(spot_center_phi, dtype=dtype),
+            jnp.asarray(spot_radius, dtype=dtype),
+            jnp.asarray(parameter_delta, dtype=dtype),
+            parameter_index,
+            jnp.asarray(smoothness, dtype=dtype),
+        )
 
 
 def add_spots(mesh: MeshModel,
@@ -276,10 +307,17 @@ def add_spots(mesh: MeshModel,
     if isinstance(mesh, PhoebeModel):
         raise ValueError("PHOEBE models are read-only.")
     else:
+        dtype = mesh.d_centers.dtype
+        spot_center_thetas = jnp.asarray(spot_center_thetas, dtype=dtype)
+        spot_center_phis = jnp.asarray(spot_center_phis, dtype=dtype)
+        spot_radii = jnp.asarray(spot_radii, dtype=dtype)
+        parameter_deltas = jnp.asarray(parameter_deltas, dtype=dtype)
         if parameter_indices is None:
             parameter_indices = jnp.ones_like(parameter_deltas, dtype=jnp.int32)
         if smoothness is None:
             smoothness = jnp.zeros_like(parameter_deltas)
+        else:
+            smoothness = jnp.asarray(smoothness, dtype=dtype)
 
         def scan_fn(carry, x):
             mesh, theta, phi, radius, delta, index, smooth = carry, *x
@@ -377,7 +415,10 @@ def add_spherical_harmonic_spots(mesh: MeshModel,
         raise ValueError(
             "tilt_axes and tilt_angles must be given together (or both omitted); got only "
             f"{'tilt_axes' if tilt_axes is not None else 'tilt_angles'}.")
+    from spice.utils.dtypes import call_with_cpu_float64
     if (tilt_axes is not None) and (tilt_angles is not None):
-        return _add_spherical_harmonic_spots_with_tilt(mesh, m_orders, n_degrees, param_deltas, param_indices, tilt_axes, tilt_angles)
-    else:
-        return _add_spherical_harmonic_spots(mesh, m_orders, n_degrees, param_deltas, param_indices)
+        return call_with_cpu_float64(
+            _add_spherical_harmonic_spots_with_tilt, mesh, m_orders, n_degrees,
+            param_deltas, param_indices, tilt_axes, tilt_angles)
+    return call_with_cpu_float64(
+        _add_spherical_harmonic_spots, mesh, m_orders, n_degrees, param_deltas, param_indices)

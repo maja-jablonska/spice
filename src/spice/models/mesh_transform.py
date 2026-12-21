@@ -87,7 +87,7 @@ def transform(mesh: MeshModel, vector: Float[Array, "3"]) -> MeshModel:
     if _is_phoebe_model(mesh):
         raise ValueError(
             "PHOEBE models are read-only in SPICE - the position is already evaluated in the PHOEBE model.")
-    return _transform(mesh, vector)
+    return _transform(mesh, jnp.asarray(vector, dtype=mesh.d_centers.dtype))
 
 
 @jax.jit
@@ -229,12 +229,12 @@ def _axis_perpendicular_to_los(los_vector: Float[Array, "3"]) -> Float[Array, "3
     primary = _default_rotation_axis()
     # If the default is (nearly) parallel to the LOS, seed from another axis.
     seed = jnp.where(
-        jnp.abs(jnp.dot(primary, los)) > 0.99,
+        jnp.abs(jnp.dot(primary, los)) > jnp.asarray(0.99, dtype=primary.dtype),
         jnp.array([1.0, 0.0, 0.0], dtype=primary.dtype),
         primary,
     )
     seed = jnp.where(
-        jnp.abs(jnp.dot(seed, los)) > 0.99,
+        jnp.abs(jnp.dot(seed, los)) > jnp.asarray(0.99, dtype=primary.dtype),
         jnp.array([0.0, 1.0, 0.0], dtype=primary.dtype),
         seed,
     )
@@ -253,7 +253,7 @@ def _add_rotation(mesh: MeshModel,
     mesh = mesh._replace(rotation_axis=rotation_axis,
                          rotation_matrix=rot_matrix,
                          rotation_matrix_prim=rot_matrix_grad,
-                         rotation_velocity=rotation_velocity)
+                         rotation_velocity=jnp.asarray(rotation_velocity, dtype=mesh.d_centers.dtype))
 
     # Populate the per-element velocity field straight away. It used to be filled
     # only by evaluate_rotation(), so a mesh with add_rotation() applied looked
@@ -265,7 +265,7 @@ def _add_rotation(mesh: MeshModel,
     # evaluate_rotation_matrix(R, 0) is the identity, so this only fills
     # rotation_velocities and callers may still call evaluate_rotation(mesh, t)
     # afterwards at any time.
-    return _evaluate_rotation(mesh, 0.0)
+    return _evaluate_rotation(mesh, jnp.asarray(0.0, dtype=mesh.d_centers.dtype))
 
 
 def add_rotation(mesh: MeshModel,
@@ -319,7 +319,7 @@ def _refresh_computed_log_g(mesh: MeshModel) -> MeshModel:
     log_g = jax.lax.cond(
         mesh.override_log_g,
         lambda _: mesh.parameters[:, mesh.log_g_index],
-        lambda _: mesh.log_gs,
+        lambda _: mesh.log_gs.astype(mesh.parameters.dtype),
         operand=None,
     )
     return mesh._replace(parameters=mesh.parameters.at[:, mesh.log_g_index].set(log_g))
@@ -329,8 +329,11 @@ def _refresh_computed_log_g(mesh: MeshModel) -> MeshModel:
 def _evaluate_rotation(mesh: MeshModel, t: ArrayLike) -> MeshModel:
     # Preserve user rotation direction; LOS sign convention is handled when
     # projecting velocities to the line of sight.
-    rotation_velocity_km_s = mesh.rotation_velocity
-    theta = (rotation_velocity_km_s * t) / (mesh.radius * 695700.0)
+    dtype = mesh.d_centers.dtype
+    rotation_velocity_km_s = jnp.asarray(mesh.rotation_velocity, dtype=dtype)
+    t = jnp.asarray(t, dtype=dtype)
+    radius = jnp.asarray(mesh.radius, dtype=dtype)
+    theta = (rotation_velocity_km_s * t) / (radius * jnp.asarray(695700.0, dtype=dtype))
 
     t_rotation_matrix = evaluate_rotation_matrix(mesh.rotation_matrix, theta)
 
@@ -343,19 +346,23 @@ def _evaluate_rotation(mesh: MeshModel, t: ArrayLike) -> MeshModel:
         squared_norms = jnp.sum(points**2, axis=1, keepdims=True)
         # Icosphere arrays include zero padding. Avoid evaluating sqrt(0) or
         # dividing by zero there, including in the backward pass.
-        norms = jnp.sqrt(jnp.where(squared_norms > 0.0, squared_norms, 1.0))
-        return points * (mesh.radius / norms)
+        norms = jnp.sqrt(jnp.where(
+            squared_norms > jnp.asarray(0.0, dtype=dtype),
+            squared_norms,
+            jnp.asarray(1.0, dtype=dtype),
+        ))
+        return points * (radius / norms)
 
     surface_vertices = project_to_surface(rotated_vertices)
     surface_centers = project_to_surface(rotated_centers)
 
-    rotated_vertices_vel = (rotation_velocity_km_s / mesh.radius) * jnp.cross(surface_vertices, axis_hat)
-    rotated_centers_vel = (rotation_velocity_km_s / mesh.radius) * jnp.cross(surface_centers, axis_hat)
+    rotated_vertices_vel = (rotation_velocity_km_s / radius) * jnp.cross(surface_vertices, axis_hat)
+    rotated_centers_vel = (rotation_velocity_km_s / radius) * jnp.cross(surface_centers, axis_hat)
 
     face_indices = mesh.faces.astype(jnp.int32)
     # Represent each triangle by the mean of its three vertex velocities and
     # its center velocity to reduce single-point sampling bias.
-    averaged_face_velocities = (jnp.sum(rotated_vertices_vel[face_indices], axis=1) + rotated_centers_vel) / 4.0
+    averaged_face_velocities = (jnp.sum(rotated_vertices_vel[face_indices], axis=1) + rotated_centers_vel) / jnp.asarray(4.0, dtype=dtype)
 
     new_axis_radii = calculate_axis_radii(rotated_centers, mesh.rotation_axis)
     # Pulsation displacements and velocities are vectors attached to the
@@ -404,7 +411,7 @@ def evaluate_rotation(mesh: MeshModel, t: float) -> MeshModel:
     if _is_phoebe_model(mesh):
         raise ValueError(
             "PHOEBE models are read-only in SPICE - the rotation is already evaluated in the PHOEBE model.")
-    return _evaluate_rotation(mesh, t)
+    return _evaluate_rotation(mesh, jnp.asarray(t, dtype=mesh.d_centers.dtype))
 
 
 _evaluate_rotation_v = jax.vmap(_evaluate_rotation, in_axes=(None, 0))
@@ -438,7 +445,7 @@ def evaluate_body_orbit(m: MeshModel, orbital_velocity: float) -> MeshModel:
     Returns:
         MeshModel: Mesh model with updated parameters
     """
-    return m._replace(orbital_velocity=orbital_velocity)
+    return m._replace(orbital_velocity=jnp.asarray(orbital_velocity, dtype=m.d_centers.dtype))
 
 
 @partial(jax.jit, static_argnums=(4,))
@@ -606,7 +613,8 @@ def add_pulsation(m: MeshModel, m_order: Float, l_degree: Float,
     if _is_arraylike(period):
         period = period[0]
 
-    fourier_series_parameters = jnp.asarray(fourier_series_parameters)
+    dtype = m.d_centers.dtype
+    fourier_series_parameters = jnp.asarray(fourier_series_parameters, dtype=dtype)
     if fourier_series_parameters.ndim == 2:
         # Legacy (n_terms, 2) -> purely radial: wrap into (3, n_terms, 2)
         fourier_series_parameters = jnp.stack([
@@ -617,8 +625,13 @@ def add_pulsation(m: MeshModel, m_order: Float, l_degree: Float,
 
     if pulsation_axes is None:
         pulsation_axes = m.rotation_axis
+    else:
+        pulsation_axes = jnp.asarray(pulsation_axes, dtype=dtype)
     if pulsation_angles is None:
-        pulsation_angles = 0.
+        pulsation_angles = jnp.asarray(0.0, dtype=dtype)
+    else:
+        pulsation_angles = jnp.asarray(pulsation_angles, dtype=dtype)
+    period = jnp.asarray(period, dtype=dtype)
 
     _validate_modes(m_order, l_degree)
     _validate_mode_capacity(m, l_degree)
@@ -718,21 +731,27 @@ def add_pulsations(m: MeshModel, m_orders: Float[Array, "n_pulsations"], l_degre
 
     _validate_unique_modes(m_orders, l_degrees)
 
-    fourier_series_parameters = jnp.asarray(fourier_series_parameters)
+    dtype = m.d_centers.dtype
+    fourier_series_parameters = jnp.asarray(fourier_series_parameters, dtype=dtype)
+    periods = jnp.asarray(periods, dtype=dtype)
     if fourier_series_parameters.ndim == 3:
         # Legacy (n_pulsations, n_terms, 2) -> purely radial
         n_puls = fourier_series_parameters.shape[0]
         n_terms = fourier_series_parameters.shape[1]
         fourier_series_parameters = jnp.concatenate([
             fourier_series_parameters[:, jnp.newaxis, :, :],
-            jnp.zeros((n_puls, 2, n_terms, 2)),
+            jnp.zeros((n_puls, 2, n_terms, 2), dtype=dtype),
         ], axis=1)
 
     if pulsation_axes is None:
         pulsation_axes = m.rotation_axis.reshape(
             (1, 3)).repeat(len(m_orders), axis=0)
+    else:
+        pulsation_axes = jnp.asarray(pulsation_axes, dtype=dtype)
     if pulsation_angles is None:
-        pulsation_angles = jnp.zeros_like(m_orders)
+        pulsation_angles = jnp.zeros(len(m_orders), dtype=dtype)
+    else:
+        pulsation_angles = jnp.asarray(pulsation_angles, dtype=dtype)
 
     _validate_modes(m_orders, l_degrees)
     _validate_mode_capacity(m, l_degrees)
@@ -848,6 +867,7 @@ def _pulsation_displacements(m: MeshModel, harmonic_parameters: ArrayLike,
         quadrature_prim = jnp.zeros_like(magnitudes_prim)
     sense = jnp.asarray(travelling).reshape(())
     is_travelling = sense != 0.
+    radius = jnp.asarray(radius, dtype=m.d_centers.dtype)
 
     m_ord = harmonic_parameters[0]
     l_deg = harmonic_parameters[1]
@@ -857,7 +877,7 @@ def _pulsation_displacements(m: MeshModel, harmonic_parameters: ArrayLike,
     # gradient) is singular at r=0, so those padded values dominate a plain
     # `jnp.max(...)` and squash the surface amplitudes. Mask them out before
     # normalizing so `a_r`, `a_s`, `a_t` map to the peak surface displacement.
-    surface_vertex = jnp.linalg.norm(m.d_vertices, axis=1) > 0.5 * radius
+    surface_vertex = jnp.linalg.norm(m.d_vertices, axis=1) > jnp.asarray(0.5, dtype=radius.dtype) * radius
 
     vY, vS, vT = vector_spherical_harmonic_bases_complex(
         m_ord, l_deg, m.d_vertices, pulsation_axis, scalar_pulsation_angle,
@@ -867,8 +887,8 @@ def _pulsation_displacements(m: MeshModel, harmonic_parameters: ArrayLike,
         frame_axis=m.rotation_axis)
 
     def peak(values, mask=None):
-        values = jnp.where(mask, values, 0.0) if mask is not None else values
-        return jnp.max(values) + 1e-8
+        values = jnp.where(mask, values, jnp.asarray(0.0, dtype=values.dtype)) if mask is not None else values
+        return jnp.max(values) + jnp.asarray(1e-8, dtype=values.dtype)
 
     def scalar_norm(z, mask=None):
         return jnp.where(is_travelling, peak(jnp.abs(z), mask), peak(jnp.abs(z.real), mask))
@@ -879,7 +899,9 @@ def _pulsation_displacements(m: MeshModel, harmonic_parameters: ArrayLike,
         return jnp.where(is_travelling, peak(full, mask), peak(real, mask))
 
     vertex_norms = jnp.linalg.norm(m.d_vertices, axis=1, keepdims=True)
-    vertex_r_hat = m.d_vertices / jnp.where(vertex_norms > 0., vertex_norms, 1.)
+    vertex_r_hat = m.d_vertices / jnp.where(
+        vertex_norms > 0., vertex_norms, jnp.asarray(1.0, dtype=m.d_vertices.dtype)
+    )
     center_r_hat = m.d_centers / jnp.linalg.norm(m.d_centers, axis=1, keepdims=True)
 
     # Bases normalised to a peak of 1 (radial: Y r_hat; spheroidal; toroidal)
@@ -910,7 +932,8 @@ def _pulsation_geometry_offsets(m: MeshModel, vertex_offsets: ArrayLike):
     displaced_areas, _ = areas_for_vertices(m.d_vertices + vertex_offsets, faces)
     # Stored areas exclude the reference radius squared. Compare like units,
     # and subtract the same reference geometry so zero displacement is a no-op.
-    area_offsets = (displaced_areas - reference_areas) / m.radius**2
+    radius = jnp.asarray(m.radius, dtype=m.d_centers.dtype)
+    area_offsets = (displaced_areas - reference_areas) / radius**2
     # Reference centers are projected onto the stellar radius at construction.
     # Move them by the centroid displacement, without replacing that reference.
     center_offsets = jnp.mean(vertex_offsets[faces], axis=1)
@@ -918,6 +941,17 @@ def _pulsation_geometry_offsets(m: MeshModel, vertex_offsets: ArrayLike):
 
 
 @jax.jit
+def _calculate_pulsations(m: MeshModel, harmonic_parameters: ArrayLike,
+                          magnitudes: Float[Array, "3"],
+                          magnitudes_prim: Float[Array, "3"],
+                          radius: float, pulsation_axis: ArrayLike, pulsation_angle: ArrayLike):
+    vertices, velocities = _pulsation_displacements(
+        m, harmonic_parameters, magnitudes, magnitudes_prim,
+        radius, pulsation_axis, pulsation_angle)
+    areas, centers = _pulsation_geometry_offsets(m, vertices)
+    return vertices, areas, centers, velocities
+
+
 def calculate_pulsations(m: MeshModel, harmonic_parameters: ArrayLike,
                          magnitudes: Float[Array, "3"],
                          magnitudes_prim: Float[Array, "3"],
@@ -928,11 +962,10 @@ def calculate_pulsations(m: MeshModel, harmonic_parameters: ArrayLike,
     modes, use :func:`evaluate_pulsations` so geometry is computed after summing
     vertex displacements; triangle areas are not additive across modes.
     """
-    vertices, velocities = _pulsation_displacements(
-        m, harmonic_parameters, magnitudes, magnitudes_prim,
+    from spice.utils.dtypes import call_with_cpu_float64
+    return call_with_cpu_float64(
+        _calculate_pulsations, m, harmonic_parameters, magnitudes, magnitudes_prim,
         radius, pulsation_axis, pulsation_angle)
-    areas, centers = _pulsation_geometry_offsets(m, vertices)
-    return vertices, areas, centers, velocities
 
 
 def _pulsation_travelling(m: MeshModel) -> ArrayLike:
@@ -945,7 +978,7 @@ def _pulsation_travelling(m: MeshModel) -> ArrayLike:
 
 def _quadrature_parameters(fourier_params: ArrayLike) -> ArrayLike:
     """Same series with every phase shifted by pi/2: A cos(k w t - phi - pi/2) = A sin(k w t - phi)."""
-    return fourier_params.at[..., 1].add(jnp.pi / 2)
+    return fourier_params.at[..., 1].add(jnp.asarray(jnp.pi / 2, dtype=fourier_params.dtype))
 
 
 def calculate_numerical_pulsation_velocity(m: MeshModel, t: float, dt: float = 1e-6):
@@ -963,7 +996,7 @@ def calculate_numerical_pulsation_velocity(m: MeshModel, t: float, dt: float = 1
     Returns:
         tuple: (pulsation_magnitudes, pulsation_velocity_magnitudes) each of shape (n_modes, 3)
     """
-    t = jnp.nan_to_num(t)
+    t = jnp.nan_to_num(jnp.asarray(t, dtype=m.d_centers.dtype))
     fourier_params = jnp.nan_to_num(m.fourier_series_parameters)
     periods = jnp.nan_to_num(m.pulsation_periods)
 
@@ -1007,6 +1040,11 @@ def evaluate_pulsations(m: MeshModel, t: float, use_numerical_derivative: bool =
     if _is_phoebe_model(m):
         raise ValueError("PHOEBE models are read-only in SPICE.")
 
+    from spice.utils.dtypes import call_with_cpu_float64, float64_host_device
+    if float64_host_device(m) is not None:
+        return call_with_cpu_float64(
+            evaluate_pulsations, m, t, use_numerical_derivative, dt)
+
     from spice.utils import log
     with log.timed(
         f"Evaluating pulsations at t={t}",
@@ -1021,7 +1059,7 @@ def evaluate_pulsations(m: MeshModel, t: float, use_numerical_derivative: bool =
                 quadrature_model, t, dt)
         else:
             # Analytical Fourier evaluation for all 3 VSH components per mode
-            t = jnp.nan_to_num(t)
+            t = jnp.nan_to_num(jnp.asarray(t, dtype=m.d_centers.dtype))
             fourier_params = jnp.nan_to_num(m.fourier_series_parameters)  # (n_modes, 3, n_fourier, 2)
             periods = jnp.nan_to_num(m.pulsation_periods)  # (n_modes,)
 
@@ -1062,14 +1100,18 @@ def evaluate_pulsations(m: MeshModel, t: float, use_numerical_derivative: bool =
           quadrature_velocity_magnitudes,
           _pulsation_travelling(m))
 
-        combined_vertices = jnp.nan_to_num(jnp.sum(vert_offsets, axis=0))
+        dtype = m.d_centers.dtype
+        combined_vertices = jnp.nan_to_num(jnp.sum(vert_offsets, axis=0)).astype(dtype)
         area_offsets, center_offsets = _pulsation_geometry_offsets(m, combined_vertices)
+        # solRad/day to km/s. Keep the mesh dtype: the Python literal is float64
+        # when x64 is on and would otherwise promote a float32 mesh.
+        velocity_scale = jnp.asarray(8.052083333333332, dtype=dtype)
         result = m._replace(
             vertices_pulsation_offsets=combined_vertices,
-            center_pulsation_offsets=center_offsets,
-            area_pulsation_offsets=area_offsets,
+            center_pulsation_offsets=jnp.asarray(center_offsets, dtype=dtype),
+            area_pulsation_offsets=jnp.asarray(area_offsets, dtype=dtype),
             pulsation_velocities=jnp.nan_to_num(
-                jnp.sum(pulsation_velocities, axis=0) * 8.052083333333332  # solRad/day to km/s
-            )
+                jnp.sum(pulsation_velocities, axis=0) * velocity_scale
+            ).astype(dtype)
         )
     return _refresh_computed_log_g(result)

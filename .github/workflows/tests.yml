@@ -35,6 +35,26 @@ jobs:
       - name: Run tests
         run: pytest -q -rfEs
 
+  # Bundle-free aemu helpers (random_weights) and hybrid offload checks.
+  # The Mac GPU path needs a runner with the mtl backend; this job stays on CPU.
+  pytest-aemu-offload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      JAX_PLATFORMS: cpu
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install package with test and aemu extras
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev,aemu]"
+      - name: Run hybrid and fast-forward tests
+        run: pytest -q -rfEs tests/test_hybrid_precision.py tests/test_tpayne_fast.py
+
   # The PHOEBE extra is not installed in the main job, so the SPICE-vs-PHOEBE
   # tests skip there. This job installs it and fails (instead of skipping) when
   # PHOEBE cannot be imported.

@@ -86,6 +86,8 @@ a time array:
     # on a laptop CPU these 20 steps take under a minute or two.
     times = jnp.linspace(0.0, 0.01, 20)   # one orbital period
     primaries, secondaries = evaluate_orbit_at_times(binary, times)
+    # Optional reflection effect, applied from the intrinsic models at each epoch:
+    # primaries, secondaries = evaluate_orbit_at_times(binary, times, irradiation=settings)
 
     wavelengths = np.linspace(900, 40000, 500)
     spectra = [

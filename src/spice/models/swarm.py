@@ -200,51 +200,119 @@ def _nearest_panels(mesh: MeshModel, swarm: Swarm, n_nearest: int) -> Swarm:
                           angular_velocities=swarm.angular_velocities[idx])
 
 
+def _panel_sky_gaps(mesh: MeshModel, swarm: Swarm):
+    """Sky-plane gap from each panel disc to the host disc; ``inf`` if behind."""
+    d = _towards_observer(mesh)
+    along = swarm.positions @ d
+    sky = swarm.positions - along[:, None] * d
+    gap = jnp.linalg.norm(sky, axis=1) - swarm.radii - mesh.radius
+    return jnp.where(along > 0, gap, jnp.inf)
+
+
+def _check_nearest_panels(mesh: MeshModel, swarm: Swarm, n_nearest: int):
+    """Refuse a nearest-panel cap that would drop a panel overlapping the disc."""
+    if n_nearest >= int(swarm.radii.shape[0]):
+        return
+    gaps = _panel_sky_gaps(mesh, swarm)
+    # Negative gap: the panel disc can overlap the stellar disc.
+    order = jnp.argsort(gaps)
+    dropped = order[n_nearest:]
+    dropped_overlap = jnp.any(gaps[dropped] < 0)
+    if isinstance(dropped_overlap, jax.core.Tracer):
+        return
+    if bool(dropped_overlap):
+        raise ValueError(
+            f"n_nearest={n_nearest} would drop a panel that still overlaps the "
+            "stellar disc. Pass n_nearest=None to test every panel, or raise "
+            "the cap above the number of panels that can overlap the disc."
+        )
+
+
+def _triangle_barycentric_weights(dtype):
+    """Area-uniform sample weights inside a triangle.
+
+    A regular grid on the unit square is folded across ``u + v = 1``, which
+    keeps the sample density uniform on the triangle.
+    """
+    n = 6
+    raw = []
+    for i in range(n):
+        for j in range(n):
+            u = (i + 0.5) / n
+            v = (j + 0.5) / n
+            if u + v > 1.0:
+                u, v = 1.0 - u, 1.0 - v
+            raw.append((1.0 - u - v, u, v))
+    return jnp.asarray(raw, dtype=dtype)
+
+
+def _swarm_transmission(mesh: MeshModel, swarm: Swarm,
+                        batch_size: int = 128,
+                        n_nearest: Optional[int] = None) -> Float[Array, "n_mesh_elements"]:
+    if n_nearest is not None and n_nearest < swarm.radii.shape[0]:
+        _check_nearest_panels(mesh, swarm, int(n_nearest))
+        swarm = _nearest_panels(mesh, swarm, n_nearest)
+    from spice.models.utils import cast_to_normal_plane
+    d = _towards_observer(mesh)
+    dtype = mesh.centers.dtype
+    # Sample the projected triangle. A panel smaller than a face can miss the
+    # face centre and still cover part of the triangle. A sample is covered
+    # when any panel covers it, so overlapping panels form a union.
+    elem_along = (mesh.centers - mesh.center) @ d
+    panel_along = swarm.positions @ d
+    panel_sky = cast_to_normal_plane(mesh.center + swarm.positions, mesh.los_vector)
+    mu = jnp.abs(swarm.normals @ d)
+    panel_r = swarm.radii * jnp.sqrt(jnp.maximum(mu, jnp.asarray(1e-30, dtype=dtype)))
+    face_verts = mesh.cast_vertices[mesh.faces.astype(int)]
+    weights = _triangle_barycentric_weights(dtype)
+    samples = jnp.einsum("sb,fbc->fsc", weights, face_verts)
+    # Narrow soft edge: wide enough for a gradient, small enough that the
+    # covered area stays close to the geometric overlap.
+    width = 0.005 * mesh.cast_vertex_bounding_circle_radii + jnp.asarray(1e-12, dtype=dtype)
+    in_front = (panel_along[None, :] > elem_along[:, None]) & (panel_along[None, :] > 0)
+
+    def one_element(i):
+        dist = jnp.linalg.norm(samples[i][:, None, :] - panel_sky[None, :, :], axis=2)
+        cov = jnp.clip(0.5 + (panel_r[None, :] - dist) / (2.0 * width[i]), 0.0, 1.0)
+        cov = jnp.where(in_front[i][None, :], cov, 0.0)
+        return jnp.mean(jnp.max(cov, axis=1))
+
+    covered = jax.lax.map(one_element, jnp.arange(face_verts.shape[0]), batch_size=batch_size)
+    return jnp.where(mesh.mus > 0, 1.0 - covered, jnp.asarray(1.0, dtype=dtype))
+
+
 def swarm_transmission(mesh: MeshModel, swarm: Swarm,
                        batch_size: int = 128,
-                       n_nearest: Optional[int] = 64) -> Float[Array, "n_mesh_elements"]:
+                       n_nearest: Optional[int] = None) -> Float[Array, "n_mesh_elements"]:
     """Fraction of each host element's projected area left uncovered by the panels.
 
-    The sight line from each element centre towards the observer is intersected
-    with every panel's plane; a panel covers the element when the hit lies
-    within its radius. Edges are anti-aliased over the element's own projected
-    size, so the light curve is smooth and differentiable in the panel geometry
-    even when panels are smaller than an element. Overlapping panels combine as
-    ``prod(1 - coverage)``.
+    Each projected face is sampled, and a sample is covered when any panel
+    covers it. A panel smaller than a face still removes flux, and coincident
+    panels match a single panel. Edges are anti-aliased over the face size.
 
     Args:
-        n_nearest: Only the panels whose sky-plane discs lie nearest the host
-            disc (and in front of it) are tested, which makes the cost
-            independent of the swarm size. It must exceed the number of panels
-            that can overlap the disc at once; ``None`` tests every panel.
+        n_nearest: Optional speed cap. Only the panels whose sky-plane discs
+            lie nearest the host disc (and in front of it) are tested. The
+            default ``None`` tests every panel. A cap that would drop a panel
+            still overlapping the stellar disc raises ``ValueError``.
     """
-    if n_nearest is not None and n_nearest < swarm.radii.shape[0]:
-        swarm = _nearest_panels(mesh, swarm, n_nearest)
-    d = _towards_observer(mesh)
-    centres = mesh.center + swarm.positions
-    normals = swarm.normals
-    radii = swarm.radii
-    denom = normals @ d
-    safe_denom = jnp.where(jnp.abs(denom) < 1e-9, 1e-9, denom)
-    # Equal-area radius of each element's sky footprint.
-    footprint = jnp.sqrt(jnp.clip(mesh.cast_areas, 0.0, None) / jnp.pi) + 1e-12
-    width_scale = 1.0 / jnp.sqrt(jnp.abs(safe_denom))
+    from spice.utils.dtypes import call_with_cpu_float64
+    return call_with_cpu_float64(
+        _swarm_transmission, mesh, swarm, batch_size, n_nearest
+    )
 
-    def one_element(args):
-        p, s = args
-        t = jnp.sum(normals * (centres - p), axis=1) / safe_denom
-        hit = p + t[:, None] * d
-        rho = jnp.linalg.norm(hit - centres, axis=1)
-        width = s * width_scale
-        cov = jnp.clip(0.5 + (radii - rho) / (2.0 * width), 0.0, 1.0)
-        cov = jnp.where((t > 0) & (jnp.abs(denom) > 1e-9), cov, 0.0)
-        return jnp.prod(1.0 - cov)
 
-    return jax.lax.map(one_element, (mesh.centers, footprint), batch_size=batch_size)
+def _occlude_by_swarm(mesh: MeshModel, swarm: Swarm, batch_size: int = 128,
+                      n_nearest: Optional[int] = None) -> MeshModel:
+    trans = _swarm_transmission(mesh, swarm, batch_size=batch_size, n_nearest=n_nearest)
+    cast = mesh.cast_areas
+    occluded = jnp.nan_to_num(mesh.occluded_areas, nan=0.0)
+    new_occluded = jnp.where(mesh.mus > 0, cast - (cast - occluded) * trans, occluded)
+    return mesh._replace(occluded_areas=new_occluded)
 
 
 def occlude_by_swarm(mesh: MeshModel, swarm: Swarm, batch_size: int = 128,
-                     n_nearest: Optional[int] = 64) -> MeshModel:
+                     n_nearest: Optional[int] = None) -> MeshModel:
     """Return ``mesh`` with the panels' shadow added to :attr:`MeshModel.occluded_areas`.
 
     Already-occluded area (e.g. by a binary companion) is kept, and only the
@@ -252,11 +320,10 @@ def occlude_by_swarm(mesh: MeshModel, swarm: Swarm, batch_size: int = 128,
     binary occlusion has been resolved for this time step. ``n_nearest`` as in
     :func:`swarm_transmission`.
     """
-    trans = swarm_transmission(mesh, swarm, batch_size=batch_size, n_nearest=n_nearest)
-    cast = mesh.cast_areas
-    occluded = jnp.nan_to_num(mesh.occluded_areas, nan=0.0)
-    new_occluded = jnp.where(mesh.mus > 0, cast - (cast - occluded) * trans, occluded)
-    return mesh._replace(occluded_areas=new_occluded)
+    from spice.utils.dtypes import call_with_cpu_float64
+    return call_with_cpu_float64(
+        _occlude_by_swarm, mesh, swarm, batch_size, n_nearest
+    )
 
 
 # -- Thermal balance and back-warming ----------------------------------------
@@ -294,9 +361,10 @@ def swarm_temperatures(swarm: Swarm, mesh: MeshModel, teff_index: int,
     absorbed = (1.0 - swarm.albedo) * f_inc
     # Floored before the 1/4 power: x**0.25 has an infinite slope at 0 (an unlit
     # panel), which would otherwise give NaN gradients; _MIN_T clamps it anyway.
-    floor = SIGMA_SB_CGS * _MIN_T ** 4 * 1e-4
-    t_in = jnp.power(jnp.maximum(swarm.inner_fraction * absorbed, floor) / SIGMA_SB_CGS, 0.25)
-    t_out = jnp.power(jnp.maximum((1.0 - swarm.inner_fraction) * absorbed, floor) / SIGMA_SB_CGS, 0.25)
+    sigma = jnp.asarray(SIGMA_SB_CGS, dtype=absorbed.dtype)
+    floor = sigma * jnp.asarray(_MIN_T ** 4 * 1e-4, dtype=absorbed.dtype)
+    t_in = jnp.power(jnp.maximum(swarm.inner_fraction * absorbed, floor) / sigma, 0.25)
+    t_out = jnp.power(jnp.maximum((1.0 - swarm.inner_fraction) * absorbed, floor) / sigma, 0.25)
     return SwarmTemperatures(inner=jnp.maximum(t_in, _MIN_T),
                              outer=jnp.maximum(t_out, _MIN_T),
                              incident_flux=f_inc)
@@ -304,8 +372,10 @@ def swarm_temperatures(swarm: Swarm, mesh: MeshModel, teff_index: int,
 
 def swarm_inner_radiosities(swarm: Swarm, temperatures: SwarmTemperatures) -> Float[Array, "n_panels"]:
     """Power leaving each panel's star-facing face per unit area: thermal + reflected [erg/s/cm^2]."""
+    sigma = jnp.asarray(SIGMA_SB_CGS, dtype=temperatures.inner.dtype)
     thermal = jnp.where(temperatures.inner > _MIN_T,
-                        SIGMA_SB_CGS * jnp.power(temperatures.inner, 4), 0.0)
+                        sigma * jnp.power(temperatures.inner, 4),
+                        jnp.asarray(0.0, dtype=temperatures.inner.dtype))
     return thermal + swarm.albedo * temperatures.incident_flux
 
 
@@ -350,21 +420,28 @@ def _circle_overlap(r1, r2, b):
     # formula has infinite derivatives (arccos at +-1, sqrt at 0) exactly where
     # the other branches take over, so it is fed safe stand-in inputs there.
     # Otherwise inf * 0 turns every gradient that passes through here into NaN.
-    r1 = jnp.maximum(r1, 1e-12)
-    b = jnp.maximum(b, 1e-12)
+    dtype = jnp.result_type(r1, r2, b)
+    tiny = jnp.asarray(1e-12, dtype=dtype)
+    r1 = jnp.maximum(r1, tiny)
+    b = jnp.maximum(b, tiny)
     small, big = jnp.minimum(r1, r2), jnp.maximum(r1, r2)
     disjoint = b >= r1 + r2
     inside = b <= big - small
     lens_case = ~(disjoint | inside)
     # Stand-in geometry for the non-lens cases: two unit circles 1 apart.
-    r1s = jnp.where(lens_case, r1, 1.0)
-    r2s = jnp.where(lens_case, r2, 1.0)
-    bs = jnp.where(lens_case, b, 1.0)
-    c1 = jnp.clip((bs ** 2 + r1s ** 2 - r2s ** 2) / (2 * bs * r1s), -1.0 + 1e-15, 1.0 - 1e-15)
-    c2 = jnp.clip((bs ** 2 + r2s ** 2 - r1s ** 2) / (2 * bs * r2s), -1.0 + 1e-15, 1.0 - 1e-15)
-    k = jnp.maximum((-bs + r1s + r2s) * (bs + r1s - r2s) * (bs - r1s + r2s) * (bs + r1s + r2s), 1e-300)
-    lens = r1s ** 2 * jnp.arccos(c1) + r2s ** 2 * jnp.arccos(c2) - 0.5 * jnp.sqrt(k)
-    return jnp.where(disjoint, 0.0, jnp.where(inside, jnp.pi * small ** 2, lens))
+    one = jnp.asarray(1.0, dtype=dtype)
+    r1s = jnp.where(lens_case, r1, one)
+    r2s = jnp.where(lens_case, r2, one)
+    bs = jnp.where(lens_case, b, one)
+    clip_lo = jnp.asarray(-1.0 + 1e-15, dtype=dtype)
+    clip_hi = jnp.asarray(1.0 - 1e-15, dtype=dtype)
+    c1 = jnp.clip((bs ** 2 + r1s ** 2 - r2s ** 2) / (2 * bs * r1s), clip_lo, clip_hi)
+    c2 = jnp.clip((bs ** 2 + r2s ** 2 - r1s ** 2) / (2 * bs * r2s), clip_lo, clip_hi)
+    k = jnp.maximum((-bs + r1s + r2s) * (bs + r1s - r2s) * (bs - r1s + r2s) * (bs + r1s + r2s),
+                    jnp.asarray(1e-300, dtype=dtype))
+    lens = r1s ** 2 * jnp.arccos(c1) + r2s ** 2 * jnp.arccos(c2) - jnp.asarray(0.5, dtype=dtype) * jnp.sqrt(k)
+    return jnp.where(disjoint, jnp.asarray(0.0, dtype=dtype),
+                     jnp.where(inside, jnp.asarray(jnp.pi, dtype=dtype) * small ** 2, lens))
 
 
 def swarm_visible_fractions(swarm: Swarm, mesh: MeshModel) -> Float[Array, "n_panels"]:
@@ -374,9 +451,15 @@ def swarm_visible_fractions(swarm: Swarm, mesh: MeshModel) -> Float[Array, "n_pa
     sky = swarm.positions - along[:, None] * d
     b = jnp.linalg.norm(sky, axis=1)
     # Off zero so sqrt's infinite slope at an exactly edge-on panel cannot make NaN gradients.
-    projected_r = swarm.radii * jnp.sqrt(jnp.maximum(jnp.abs(swarm.normals @ d), 1e-30))
-    hidden = _circle_overlap(projected_r, mesh.radius, b) / (jnp.pi * jnp.maximum(projected_r, 1e-12) ** 2)
-    return jnp.where(along < 0, 1.0 - jnp.clip(hidden, 0.0, 1.0), 1.0)
+    dtype = swarm.radii.dtype
+    projected_r = swarm.radii * jnp.sqrt(jnp.maximum(jnp.abs(swarm.normals @ d), jnp.asarray(1e-30, dtype=dtype)))
+    hidden = _circle_overlap(projected_r, mesh.radius, b) / (
+        jnp.asarray(jnp.pi, dtype=dtype)
+        * jnp.maximum(projected_r, jnp.asarray(1e-12, dtype=dtype)) ** 2
+    )
+    dtype = hidden.dtype
+    one = jnp.asarray(1.0, dtype=dtype)
+    return jnp.where(along < 0, one - jnp.clip(hidden, jnp.asarray(0.0, dtype=dtype), one), one)
 
 
 def swarm_observed_flux(log_wavelengths: Float[Array, "n_wavelengths"],

@@ -160,8 +160,22 @@ Precision
 
 - SPICE follows JAX's global precision: float32 by default, float64 after
   ``jax.config.update("jax_enable_x64", True)`` (set it before constructing
-  meshes). Mixed float32 wavelengths with float64 mesh state are handled
-  internally by casting the velocity term to the wavelength dtype.
+  meshes). Wavelength-conditioned aemu bundles need that 64-bit mode for
+  wavelengths. Doppler shifts are evaluated in the wavelength dtype.
+- Hybrid precision is off by default. It turns on only when the default
+  device cannot run float64, or when the caller opts in with
+  ``spice.utils.dtypes.enable_hybrid_precision()``. A Mac GPU that is visible
+  beside a CPU default device does not turn it on; SPICE warns and leaves
+  meshes in float64. Apple GPUs have no float64, so the Mac GPU path keeps
+  meshes float32, wavelengths and Doppler shifts float64, wavelength encoding
+  on the CPU, and the float32 network on the GPU. Use ``JAX_PLATFORMS=cpu,mtl``
+  so both backends are available.
+  Spherical-harmonic updates, occlusion, irradiation, swarm occultation, and
+  Keplerian orbits run on the CPU when the mesh is on the Mac GPU, because
+  those kernels need float64 under x64. Public orbit, occlusion, and hybrid
+  intensity functions are host wrappers around the jitted kernels.
+  Mesh ``radius`` and ``mass`` are 0-d arrays; host code can use
+  ``float(mesh.radius)``.
 
 Updating existing calculations
 ------------------------------

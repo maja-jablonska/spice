@@ -51,6 +51,7 @@ def assert_models_equal(actual, expected):
 def test_from_bodies_preserves_models_and_neighbor_overrides(binary):
     assert isinstance(binary, Binary)
     assert binary.body1.radius == 1.0
+    assert float(binary.body1.radius) == 1.0
     assert binary.body2.radius == 0.5
     assert isinstance(binary.n_neighbours1, int) and binary.n_neighbours1 > 0
     assert isinstance(binary.n_neighbours2, int) and binary.n_neighbours2 > 0

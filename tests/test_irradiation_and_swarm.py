@@ -5,9 +5,9 @@ import numpy as np
 import pytest
 
 from spice.constants import AU_RSUN, SIGMA_SB_CGS, SOLAR_RAD_CM
-from spice.models import (IcosphereModel, dyson_swarm, evaluate_swarm, irradiate_by_point_source,
-                          irradiate_by_swarm, occlude_by_swarm, swarm_observed_flux,
-                          swarm_temperatures)
+from spice.models import (IcosphereModel, MeshModel, dyson_swarm, evaluate_swarm,
+                          irradiate_by_point_source, irradiate_by_swarm, occlude_by_swarm,
+                          swarm_observed_flux, swarm_temperatures)
 from spice.models.irradiation import incident_flux_from_emitters
 from spice.models.swarm import Swarm, swarm_visible_fractions
 from spice.spectrum import Blackbody, simulate_observed_flux
@@ -55,12 +55,63 @@ def test_view_factor_of_closed_shell_is_one():
 def test_central_transit_depth_is_area_ratio(star):
     bb = Blackbody()
     wl = jnp.log10(jnp.array([5000.0]))
-    f0 = simulate_observed_flux(bb.intensity, star, wl)[0, 0]
-    f1 = simulate_observed_flux(bb.intensity, occlude_by_swarm(star, _single_panel([0., 0., 10.], 0.2)), wl)[0, 0]
+    f0 = float(simulate_observed_flux(bb.intensity, star, wl)[0, 0])
+    f1 = float(simulate_observed_flux(bb.intensity, occlude_by_swarm(star, _single_panel([0., 0., 10.], 0.2)), wl)[0, 0])
     assert 1 - f1 / f0 == pytest.approx(0.04, rel=0.05)
     # A panel behind the star does not dim it.
-    f2 = simulate_observed_flux(bb.intensity, occlude_by_swarm(star, _single_panel([0., 0., -10.], 0.2)), wl)[0, 0]
+    f2 = float(simulate_observed_flux(bb.intensity, occlude_by_swarm(star, _single_panel([0., 0., -10.], 0.2)), wl)[0, 0])
     assert f2 == pytest.approx(f0, rel=1e-12)
+
+
+def test_small_panel_occults_a_coarse_mesh():
+    star = IcosphereModel.construct(320, 1.0, 1.0, [TEFF], ["Teff"])
+    bb = Blackbody()
+    wl = jnp.log10(jnp.array([5000.0]))
+    f0 = float(simulate_observed_flux(bb.intensity, star, wl)[0, 0])
+    occulted = occlude_by_swarm(star, _single_panel([0., 0., 10.], 0.05))
+    f1 = float(simulate_observed_flux(bb.intensity, occulted, wl)[0, 0])
+    depth = 1.0 - f1 / f0
+    assert depth > 0.0
+    assert float(jnp.sum(occulted.occluded_areas)) > 0.0
+    fine = IcosphereModel.construct(2000, 1.0, 1.0, [TEFF], ["Teff"])
+    f0_fine = float(simulate_observed_flux(bb.intensity, fine, wl)[0, 0])
+    f1_fine = float(simulate_observed_flux(
+        bb.intensity, occlude_by_swarm(fine, _single_panel([0., 0., 10.], 0.05)), wl)[0, 0])
+    assert 1.0 - f1_fine / f0_fine == pytest.approx(0.0025, rel=0.35)
+
+
+def test_coincident_panels_match_one_panel(star):
+    bb = Blackbody()
+    wl = jnp.log10(jnp.array([5000.0]))
+    f0 = float(simulate_observed_flux(bb.intensity, star, wl)[0, 0])
+    one = _single_panel([0., 0., 10.], 0.2)
+    two_pos = jnp.array([[0., 0., 10.], [0., 0., 10.]], dtype=float)
+    two = Swarm(two_pos, two_pos, jnp.array([0.2, 0.2]),
+                jnp.array([[0., 1., 0.], [0., 1., 0.]]),
+                jnp.array([0., 0.]), 0.0, 0.5, 0.0)
+    f_one = float(simulate_observed_flux(bb.intensity, occlude_by_swarm(star, one), wl)[0, 0])
+    f_two = float(simulate_observed_flux(bb.intensity, occlude_by_swarm(star, two), wl)[0, 0])
+    assert 1.0 - f_two / f0 == pytest.approx(1.0 - f_one / f0, rel=1e-6)
+    left = _single_panel([-0.4, 0., 10.], 0.15)
+    right_pos = jnp.array([[0.4, 0., 10.]])
+    right = Swarm(right_pos, right_pos, jnp.array([0.15]), jnp.array([[0., 1., 0.]]),
+                  jnp.array([0.]), 0.0, 0.5, 0.0)
+    both_pos = jnp.array([[-0.4, 0., 10.], [0.4, 0., 10.]])
+    both = Swarm(both_pos, both_pos, jnp.array([0.15, 0.15]),
+                 jnp.array([[0., 1., 0.], [0., 1., 0.]]),
+                 jnp.array([0., 0.]), 0.0, 0.5, 0.0)
+    d_left = 1.0 - float(simulate_observed_flux(bb.intensity, occlude_by_swarm(star, left), wl)[0, 0]) / f0
+    d_right = 1.0 - float(simulate_observed_flux(bb.intensity, occlude_by_swarm(star, right), wl)[0, 0]) / f0
+    d_both = 1.0 - float(simulate_observed_flux(bb.intensity, occlude_by_swarm(star, both), wl)[0, 0]) / f0
+    assert d_both == pytest.approx(d_left + d_right, rel=0.08, abs=5e-4)
+
+
+def test_nearest_cap_refuses_to_drop_overlapping_panels():
+    from spice.models import swarm_transmission
+    star = IcosphereModel.construct(80, 1.0, 1.0, [TEFF], ["Teff"])
+    sw = dyson_swarm(200, 3.0, 0.05, max_inclination=180.0)
+    with pytest.raises(ValueError, match="n_nearest"):
+        swarm_transmission(star, sw, n_nearest=2)
 
 
 def test_occlusion_composes_with_existing_occlusion(star):
@@ -422,3 +473,52 @@ def test_second_derivatives_are_finite_for_every_ld_law(law, coeffs):
     fd = np.stack([(np.asarray(grad(theta + e)) - np.asarray(grad(theta - e))) / (2 * float(jnp.sum(e)))
                    for e in (jnp.array([1e-4, 0.0]), jnp.array([0.0, 1e-5]))], axis=1)
     np.testing.assert_allclose(hess, fd, rtol=1e-4, atol=1e-9)
+
+
+def test_redistribution_rejects_fractions_that_sum_above_one():
+    pts = jnp.array([[0.0, 0.0, 1.0], [0.0, 0.0, -1.0]])
+    absorbed = jnp.array([1.0e9, 0.0])
+    areas = jnp.array([1.0, 1.0])
+    with pytest.raises(ValueError, match="fraction_global"):
+        redistribute_absorbed(absorbed, areas, pts, jnp.zeros(3), jnp.array([0.0, 0.0, 1.0]),
+                              0.7, 0.7)
+
+
+def test_non_unit_latitude_axis_matches_unit_axis():
+    pts = jnp.array([[0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]])
+    absorbed = jnp.array([4.0, 2.0, 1.0])
+    areas = jnp.ones(3)
+    unit = redistribute_absorbed(absorbed, areas, pts, jnp.zeros(3), jnp.array([0.0, 0.0, 1.0]),
+                                 0.0, 1.0, n_bands=8)
+    scaled = redistribute_absorbed(absorbed, areas, pts, jnp.zeros(3), jnp.array([0.0, 0.0, 2.0]),
+                                   0.0, 1.0, n_bands=8)
+    np.testing.assert_allclose(np.asarray(unit), np.asarray(scaled), rtol=1e-12)
+
+
+def test_scattered_light_rejects_albedo_above_one():
+    star = IcosphereModel.construct(40, 1.0, 1.0, [TEFF], ["Teff"])
+    wl = jnp.log10(jnp.array([5000.0]))
+    with pytest.raises(ValueError, match="scattering_albedo"):
+        scattered_light(wl, star, jnp.ones(star.d_centers.shape[0]), jnp.ones(1), 1.5)
+
+
+def test_direct_mesh_constructor_stores_scalar_arrays():
+    built = IcosphereModel.construct(40, 1.0, 1.0, [TEFF], ["Teff"])
+    raw = MeshModel.__new__(
+        MeshModel,
+        built.center, 1.0, 1.0, built.d_vertices, built.faces, built.d_centers,
+        built.base_areas, built.parameters, built.log_g_index, built.rotation_velocities,
+        built.vertices_pulsation_offsets, built.center_pulsation_offsets,
+        built.area_pulsation_offsets, built.pulsation_velocities, built.rotation_axis,
+        built.rotation_matrix, built.rotation_matrix_prim, built.axis_radii,
+        built.rotation_velocity, built.orbital_velocity, built.occluded_areas,
+        built.los_vector, built.max_pulsation_mode, built.max_fourier_order,
+        built.spherical_harmonics_parameters, built.pulsation_periods,
+        built.fourier_series_parameters, built.pulsation_axes, built.pulsation_angles,
+        built.override_log_g, built.pulsation_travelling,
+    )
+    assert getattr(raw.radius, "shape", None) == ()
+    assert float(raw.radius) == 1.0
+    assert raw.radius == 1.0
+    replaced = built._replace(radius=1.0)
+    assert float(replaced.radius) == 1.0
