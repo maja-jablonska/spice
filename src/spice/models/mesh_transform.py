@@ -474,6 +474,44 @@ def evaluate_body_orbit(m: MeshModel, orbital_velocity: float) -> MeshModel:
     return m._replace(orbital_velocity=jnp.asarray(orbital_velocity, dtype=m.d_centers.dtype))
 
 
+def _warn_jitted_full_mesh_overwrite(overwrite, overwritten_period, new_period) -> None:
+    """Host side of the jit full-mesh warning; runs when the traced flag is known."""
+    if bool(np.asarray(overwrite)):
+        warnings.warn(
+            "This mesh has no free pulsation slot left; under jax.jit a new mode "
+            f"overwrites the last slot (period {float(np.asarray(overwritten_period))} "
+            f"-> {float(np.asarray(new_period))}). A host call of add_pulsation or "
+            "add_pulsations raises ValueError when slots are full. Add modes outside "
+            "jit, or construct the model with a larger max_modes.",
+            UserWarning,
+            stacklevel=2,
+        )
+
+
+def _warn_if_full_mesh_overwrite(m: MeshModel, m_order, l_degree, period) -> None:
+    """Warn when a new mode would overwrite an occupied last slot.
+
+    Host ``add_pulsation`` / ``add_pulsations`` raise in ``_check_free_slots``
+    before this write. Under ``jax.jit`` occupancy is traced, so that host check
+    is skipped and ``_choose_slot`` writes the last slot even when it is occupied.
+    Same ``(l, m, P)`` replace is not an overwrite.
+
+    ``jax.experimental.checkify`` can raise on this predicate only if the caller
+    wraps the function with ``checkify.checkify`` and consumes the error, which
+    would break ordinary ``jax.jit``. ``jax.experimental.io_callback`` can warn
+    from the traced flag, but it does not support the period gradients.
+    ``jax.debug.callback`` is the jit-time warning path already used in this
+    repository and keeps ``jax.jit`` and ``jax.grad`` working. JAX does not
+    guarantee that a debug callback runs.
+    """
+    periods = m.pulsation_periods
+    shp = m.spherical_harmonics_parameters
+    used = jnp.isfinite(periods)
+    same = used & (shp[:, 0] == m_order) & (shp[:, 1] == l_degree) & (periods == period)
+    overwrite = (~jnp.any(same)) & (~jnp.any(~used))
+    jax.debug.callback(_warn_jitted_full_mesh_overwrite, overwrite, periods[-1], period)
+
+
 def _choose_slot(m: MeshModel, m_order, l_degree, period):
     """Slot that a mode (l, m, P) is written to; traceable, so it works under jit.
 
@@ -483,7 +521,13 @@ def _choose_slot(m: MeshModel, m_order, l_degree, period):
     of ``max_modes``), then to the last free slot. Several modes may therefore share
     (l, m) with different periods, e.g. the fundamental and first-overtone radial
     modes of a double-mode Cepheid; the evaluator sums every slot.
+
+    When every slot is occupied and the mode is new, the last slot is returned
+    even though it is occupied. Host callers never reach that case: they raise
+    first. Under ``jax.jit`` that write overwrites the last slot; see
+    :func:`_warn_if_full_mesh_overwrite`.
     """
+    _warn_if_full_mesh_overwrite(m, m_order, l_degree, period)
     shp = m.spherical_harmonics_parameters
     periods = m.pulsation_periods
     n = m.max_pulsation_mode
@@ -909,14 +953,21 @@ def add_pulsation(m: MeshModel, m_order: Float, l_degree: Float,
         replaces it; with a different period it is added alongside (e.g. a radial
         overtone), and the displacement is the sum over all modes.
 
+        A host call raises ``ValueError`` when every slot is in use. Under
+        ``jax.jit`` that occupancy check cannot run, and a new mode on a full
+        mesh overwrites the last slot. Same-``(l, m, P)`` replace on a full mesh
+        is still allowed. Callers who need the host check should not add modes
+        inside jit, or should construct the model with a larger ``max_modes``.
+        A jitted overwrite emits a ``UserWarning`` through ``jax.debug.callback``.
+
     Returns:
         MeshModel: The mesh model with updated pulsation parameters.
 
     Raises:
         ValueError: If the mesh model is an instance of PhoebeModel, indicating it is read-only within SPICE.
         ValueError: If ``l_degree >= m.max_pulsation_mode`` (the mesh has no slot for the
-            mode; construct it with a larger ``max_pulsation_mode``), or every slot is
-            in use (construct it with a larger ``max_modes``).
+            mode; construct it with a larger ``max_pulsation_mode``), or, on a host
+            call, every slot is in use (construct it with a larger ``max_modes``).
     """
     if _is_phoebe_model(m):
         raise ValueError("PHOEBE models are read-only in SPICE.")
@@ -1034,13 +1085,20 @@ def add_pulsations(m: MeshModel, m_orders: Float[Array, "n_pulsations"], l_degre
         ValueError: If the input arrays have inconsistent lengths.
         ValueError: If any degree is ``>= m.max_pulsation_mode``.
         ValueError: If two modes share the same ``(l, m)`` and the same period
-            (the second would replace the first), or the mesh has no free slot
-            left (construct it with a larger ``max_modes``).
+            (the second would replace the first), or, on a host call, the mesh
+            has no free slot left (construct it with a larger ``max_modes``).
 
     Note:
         Modes may share ``(l, m)`` if their periods differ, e.g. the fundamental
         and first-overtone radial modes of a double-mode Cepheid; the displacement
         is the sum over all modes.
+
+        A host call raises ``ValueError`` when every slot is in use. Under
+        ``jax.jit`` that occupancy check cannot run, and a new mode on a full
+        mesh overwrites the last slot. Same-``(l, m, P)`` replace on a full mesh
+        is still allowed. Callers who need the host check should not add modes
+        inside jit, or should construct the model with a larger ``max_modes``.
+        A jitted overwrite emits a ``UserWarning`` through ``jax.debug.callback``.
     """
     if _is_phoebe_model(m):
         raise ValueError("PHOEBE models are read-only in SPICE.")

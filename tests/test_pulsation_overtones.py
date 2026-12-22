@@ -127,3 +127,46 @@ def test_jit_add_and_evaluate_overtones():
     eager = add_pulsation(add_pulsation(star, 0, 0, P0, _amp(0.04)), 0, 0, P1, _amp(0.02))
     np.testing.assert_allclose(np.asarray(run(jnp.array([P0, P1]), 2.0)),
                                _fields(evaluate_pulsations(eager, 2.0))[0], atol=1e-12)
+
+
+def test_jitted_full_mesh_add_warns_and_replace_keeps_the_other_mode():
+    star = _star(max_pulsation_mode=1, max_modes=2)
+    full = add_pulsations(star, jnp.zeros(2, int), jnp.zeros(2, int), jnp.array([P0, P1]),
+                          jnp.stack([_amp(0.04), _amp(0.02)]))
+
+    @jax.jit
+    def add_new(mesh, periods):
+        return add_pulsations(mesh, np.array([0]), np.array([0]), periods, _amp(0.01)[None])
+
+    with pytest.warns(UserWarning, match="overwrites the last slot"):
+        overwritten = add_new(full, jnp.array([2.8]))
+        jax.block_until_ready(overwritten.pulsation_periods)
+        jax.effects_barrier()
+    periods = np.asarray(overwritten.pulsation_periods)
+    assert np.any(np.isclose(periods, P0))
+    assert np.any(np.isclose(periods, 2.8))
+    assert not np.any(np.isclose(periods, P1))
+
+    @jax.jit
+    def replace(mesh, periods, amp):
+        return add_pulsations(mesh, np.array([0]), np.array([0]), periods, amp[None])
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        replaced = replace(full, jnp.array([P0]), _amp(0.03))
+        jax.block_until_ready(replaced.pulsation_periods)
+        jax.effects_barrier()
+    periods = np.asarray(replaced.pulsation_periods)
+    assert np.any(np.isclose(periods, P0))
+    assert np.any(np.isclose(periods, P1))
+    assert int(np.sum(np.isfinite(periods))) == 2
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        replaced_last = replace(full, jnp.array([P1]), _amp(0.015))
+        jax.block_until_ready(replaced_last.pulsation_periods)
+        jax.effects_barrier()
+    periods = np.asarray(replaced_last.pulsation_periods)
+    assert np.any(np.isclose(periods, P0))
+    assert np.any(np.isclose(periods, P1))
+    assert int(np.sum(np.isfinite(periods))) == 2
