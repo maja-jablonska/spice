@@ -474,29 +474,135 @@ def evaluate_body_orbit(m: MeshModel, orbital_velocity: float) -> MeshModel:
     return m._replace(orbital_velocity=jnp.asarray(orbital_velocity, dtype=m.d_centers.dtype))
 
 
-@partial(jax.jit, static_argnums=(4,))
-def _add_pulsation(m: MeshModel, spherical_harmonics_parameters: ArrayLike,
+def _warn_jitted_full_mesh_overwrite(overwrite, overwritten_period, new_period) -> None:
+    """Host side of the jit full-mesh warning; runs when the traced flag is known."""
+    if bool(np.asarray(overwrite)):
+        warnings.warn(
+            "This mesh has no free pulsation slot left; under jax.jit a new mode "
+            f"overwrites the last slot (period {float(np.asarray(overwritten_period))} "
+            f"-> {float(np.asarray(new_period))}). A host call of add_pulsation or "
+            "add_pulsations raises ValueError when slots are full. Add modes outside "
+            "jit, or construct the model with a larger max_modes.",
+            UserWarning,
+            stacklevel=2,
+        )
+
+
+def _warn_if_full_mesh_overwrite(m: MeshModel, m_order, l_degree, period) -> None:
+    """Warn when a new mode would overwrite an occupied last slot.
+
+    Host ``add_pulsation`` / ``add_pulsations`` raise in ``_check_free_slots``
+    before this write. Under ``jax.jit`` occupancy is traced, so that host check
+    is skipped and ``_choose_slot`` writes the last slot even when it is occupied.
+    Same ``(l, m, P)`` replace is not an overwrite.
+
+    ``jax.experimental.checkify`` can raise on this predicate only if the caller
+    wraps the function with ``checkify.checkify`` and consumes the error, which
+    would break ordinary ``jax.jit``. ``jax.experimental.io_callback`` can warn
+    from the traced flag, but it does not support the period gradients.
+    ``jax.debug.callback`` is the jit-time warning path already used in this
+    repository and keeps ``jax.jit`` and ``jax.grad`` working. JAX does not
+    guarantee that a debug callback runs.
+    """
+    periods = m.pulsation_periods
+    shp = m.spherical_harmonics_parameters
+    used = jnp.isfinite(periods)
+    same = used & (shp[:, 0] == m_order) & (shp[:, 1] == l_degree) & (periods == period)
+    overwrite = (~jnp.any(same)) & (~jnp.any(~used))
+    jax.debug.callback(_warn_jitted_full_mesh_overwrite, overwrite, periods[-1], period)
+
+
+def _choose_slot(m: MeshModel, m_order, l_degree, period):
+    """Slot that a mode (l, m, P) is written to; traceable, so it works under jit.
+
+    A mode with the same (l, m) and the same period replaces that mode. Otherwise
+    the mode goes to its home slot ``m + max_pulsation_mode * l`` if free, then to a
+    free slot no (l, m) calls home (those of invalid pairs m > l, or the extra slots
+    of ``max_modes``), then to the last free slot. Several modes may therefore share
+    (l, m) with different periods, e.g. the fundamental and first-overtone radial
+    modes of a double-mode Cepheid; the evaluator sums every slot.
+
+    When every slot is occupied and the mode is new, the last slot is returned
+    even though it is occupied. Host callers never reach that case: they raise
+    first. Under ``jax.jit`` that write overwrites the last slot; see
+    :func:`_warn_if_full_mesh_overwrite`.
+    """
+    _warn_if_full_mesh_overwrite(m, m_order, l_degree, period)
+    shp = m.spherical_harmonics_parameters
+    periods = m.pulsation_periods
+    n = m.max_pulsation_mode
+    n_slots = periods.shape[0]
+    idx = jnp.arange(n_slots)
+    used = jnp.isfinite(periods)
+    same = used & (shp[:, 0] == m_order) & (shp[:, 1] == l_degree) & (periods == period)
+    home = (m_order + n * l_degree).astype(int)
+    spare = (~used) & ((idx >= n * n) | (idx % n > idx // n))
+    last_free = n_slots - 1 - jnp.argmax((~used)[::-1])
+    fallback = jnp.where(jnp.any(spare), jnp.argmax(spare), last_free)
+    return jnp.where(jnp.any(same), jnp.argmax(same),
+                     jnp.where(~used[home], home, fallback))
+
+
+def _write_slot(m: MeshModel, slot, m_order, l_degree, period, padded,
+                pulsation_axes, pulsation_angles) -> MeshModel:
+    dtype = m.spherical_harmonics_parameters.dtype
+    return m._replace(
+        spherical_harmonics_parameters=m.spherical_harmonics_parameters.at[slot].set(
+            jnp.stack([jnp.asarray(m_order, dtype), jnp.asarray(l_degree, dtype)])),
+        pulsation_periods=m.pulsation_periods.at[slot].set(period),
+        fourier_series_parameters=m.fourier_series_parameters.at[slot].set(padded),
+        pulsation_axes=m.pulsation_axes.at[slot].set(pulsation_axes),
+        pulsation_angles=m.pulsation_angles.at[slot].set(pulsation_angles),
+    )
+
+
+@partial(jax.jit, static_argnums=(5,))
+def _add_pulsation(m: MeshModel, m_order, l_degree,
                    pulsation_periods: ArrayLike, fourier_series_parameters: ArrayLike,
                    total_pad_len: int,
-                   pulsation_axes: ArrayLike, pulsation_angles: ArrayLike) -> MeshModel:
-    harmonic_ind = spherical_harmonics_parameters[0] + \
-        m.max_pulsation_mode * spherical_harmonics_parameters[1]
+                   pulsation_axes: ArrayLike, pulsation_angles: ArrayLike):
     # fourier_series_parameters: (3, n_terms, 2) -> pad to (3, max_fourier_order, 2)
     padded = jnp.pad(fourier_series_parameters, ((0, 0), (0, total_pad_len), (0, 0)))
-    return m._replace(
-        pulsation_periods=m.pulsation_periods.at[harmonic_ind].set(
-            pulsation_periods),
-        fourier_series_parameters=m.fourier_series_parameters.at[harmonic_ind].set(padded),
-        pulsation_axes=m.pulsation_axes.at[harmonic_ind].set(pulsation_axes),
-        pulsation_angles=m.pulsation_angles.at[harmonic_ind].set(
-            pulsation_angles),
-    )
+    slot = _choose_slot(m, m_order, l_degree, pulsation_periods)
+    return _write_slot(m, slot, m_order, l_degree, pulsation_periods, padded,
+                       pulsation_axes, pulsation_angles), slot
+
+
+def _check_free_slots(m: MeshModel, m_orders, l_degrees, periods) -> None:
+    """Raise if the mesh has no free slot left; warn when a mode joins an (l, m)
+    that already holds a mode with another period (skipped for traced values)."""
+    try:
+        ms = np.atleast_1d(np.asarray(m_orders)).astype(int)
+        ls = np.atleast_1d(np.asarray(l_degrees)).astype(int)
+        ps = np.atleast_1d(np.asarray(periods, dtype=float))
+        cur_p = np.asarray(m.pulsation_periods, dtype=float)
+        cur_lm = np.asarray(m.spherical_harmonics_parameters).astype(int)
+    except Exception:  # traced values: cannot check here
+        return
+    used = np.isfinite(cur_p)
+    existing = {(int(cur_lm[i, 1]), int(cur_lm[i, 0]), float(cur_p[i])) for i in np.flatnonzero(used)}
+    new = [(int(l), int(mo), float(p)) for l, mo, p in zip(ls, ms, ps)]
+    n_new = len({k for k in new if k not in existing})
+    if n_new > int(np.sum(~used)):
+        raise ValueError(
+            f"This mesh has {cur_p.shape[0]} pulsation slots, {int(np.sum(used))} in use; "
+            f"{n_new} new mode(s) do not fit. Construct the model with a larger max_modes "
+            "(e.g. IcosphereModel.construct(..., max_modes=...)).")
+    joined = sorted({(l, mo) for l, mo, p in new
+                     if (l, mo, p) not in existing
+                     and any(e[0] == l and e[1] == mo for e in existing)})
+    if joined:
+        warnings.warn(
+            f"Pulsation mode(s) (l, m) = {joined} already set on this mesh with another "
+            "period; the new mode is added alongside (e.g. an overtone), not replacing it. "
+            "Call reset_pulsations first to replace.",
+            UserWarning, stacklevel=3)
 
 
 def _validate_mode_capacity(m: MeshModel, l_degrees) -> None:
     """Reject degrees the mesh has no pulsation slot for.
 
-    Modes are stored at index ``m + max_pulsation_mode * l``, so only
+    A mode's home slot is ``m + max_pulsation_mode * l``, so only
     ``l < max_pulsation_mode`` fits. A higher degree used to produce only a
     warning and then silently do nothing (l = 5 on the default mesh gave zero
     offsets).
@@ -540,24 +646,26 @@ def _validate_modes(m_orders, l_degrees) -> None:
             "spherical-harmonic evaluator.")
 
 
-def _validate_unique_modes(m_orders, l_degrees) -> None:
-    """Reject repeated (l, m) pairs in one :func:`add_pulsations` call.
+def _validate_unique_modes(m_orders, l_degrees, periods=None) -> None:
+    """Reject repeated (l, m, P) modes in one :func:`add_pulsations` call.
 
-    Modes are stored in one slot per (l, m) (``m + max_mode * l``), so a second
-    mode with the same pair overwrites the first instead of adding to it.
+    Modes sharing (l, m) with different periods (overtones) are fine; an exact
+    repeat would replace the earlier mode instead of adding to it.
     """
     try:
         ms = np.atleast_1d(np.asarray(m_orders)).astype(int)
         ls = np.atleast_1d(np.asarray(l_degrees)).astype(int)
+        ps = (np.full(len(ms), np.nan) if periods is None
+              else np.atleast_1d(np.asarray(periods, dtype=float)))
     except Exception:  # traced values: cannot check here
         return
-    pairs = list(zip(ls.tolist(), ms.tolist()))
-    repeated = sorted({p for p in pairs if pairs.count(p) > 1})
+    keys = list(zip(ls.tolist(), ms.tolist(), ps.tolist()))
+    repeated = sorted({k[:2] for k in keys if keys.count(k) > 1})
     if repeated:
         raise ValueError(
-            f"Repeated (l, m) mode(s) {repeated}: each (l, m) has a single slot on "
-            "the mesh, so a later mode would overwrite an earlier one. Combine them "
-            "into one mode (e.g. extra Fourier terms) or use distinct (l, m).")
+            f"Repeated (l, m) mode(s) {repeated} with the same period: a later mode would "
+            "replace an earlier one. Combine them into one mode (e.g. extra Fourier "
+            "terms) or give them different periods.")
 
 
 # ---------------------------------------------------------------------------
@@ -841,18 +949,33 @@ def add_pulsation(m: MeshModel, m_order: Float, l_degree: Float,
         ``m`` must satisfy ``0 <= m <= l <= 10``. Standing m != 0 modes have fixed
         nodal lines (real harmonics); use ``travelling`` for moving ones.
 
+        A mode with the same ``(l, m)`` and period as one already on the mesh
+        replaces it; with a different period it is added alongside (e.g. a radial
+        overtone), and the displacement is the sum over all modes.
+
+        A host call raises ``ValueError`` when every slot is in use. Under
+        ``jax.jit`` that occupancy check cannot run, and a new mode on a full
+        mesh overwrites the last slot. Same-``(l, m, P)`` replace on a full mesh
+        is still allowed. Callers who need the host check should not add modes
+        inside jit, or should construct the model with a larger ``max_modes``.
+        A jitted overwrite emits a ``UserWarning`` through ``jax.debug.callback``.
+
     Returns:
         MeshModel: The mesh model with updated pulsation parameters.
 
     Raises:
         ValueError: If the mesh model is an instance of PhoebeModel, indicating it is read-only within SPICE.
         ValueError: If ``l_degree >= m.max_pulsation_mode`` (the mesh has no slot for the
-            mode; construct it with a larger ``max_pulsation_mode``).
+            mode; construct it with a larger ``max_pulsation_mode``), or, on a host
+            call, every slot is in use (construct it with a larger ``max_modes``).
     """
     if _is_phoebe_model(m):
         raise ValueError("PHOEBE models are read-only in SPICE.")
     if _is_arraylike(period):
         period = period[0]
+    # one-element arrays are accepted for (m, l) too (legacy call style)
+    m_order, l_degree = (x.reshape(-1)[0] if getattr(x, "ndim", 0) else x
+                         for x in (m_order, l_degree))
 
     dtype = m.d_centers.dtype
     fourier_series_parameters = jnp.asarray(fourier_series_parameters, dtype=dtype)
@@ -876,16 +999,16 @@ def add_pulsation(m: MeshModel, m_order: Float, l_degree: Float,
 
     _validate_modes(m_order, l_degree)
     _validate_mode_capacity(m, l_degree)
-    harmonic_ind = m_order + m.max_pulsation_mode * l_degree
+    _check_free_slots(m, m_order, l_degree, period)
 
     sense = _travelling_sense(travelling, m_order)
 
     # n_terms is along axis 1 of the (3, n_terms, 2) array
     # the mesh's slot count is a static shape (m.max_fourier_order may be traced under jit)
     total_pad_len = int(m.fourier_series_parameters.shape[2] - fourier_series_parameters.shape[1])
-    m = _add_pulsation(m, jnp.array([m_order, l_degree]), period, fourier_series_parameters,
-                       total_pad_len,
-                       pulsation_axes, pulsation_angles)
+    m, harmonic_ind = _add_pulsation(m, m_order, l_degree, period, fourier_series_parameters,
+                                     total_pad_len,
+                                     pulsation_axes, pulsation_angles)
     m = _set_travelling(m, harmonic_ind, sense)
     spec = _resolve_teff_spec(m, teff, period)
     if spec is not None or teff_index is not None:
@@ -895,38 +1018,28 @@ def add_pulsation(m: MeshModel, m_order: Float, l_degree: Float,
     return m
 
 
-@partial(jax.jit, static_argnums=(4,))
+@partial(jax.jit, static_argnums=(5,))
 def _add_pulsations(m: MeshModel,
                     pulsation_periods: ArrayLike,
                     fourier_series_parameters: ArrayLike,
-                    harmonic_indices: ArrayLike,
+                    m_orders: ArrayLike,
+                    l_degrees: ArrayLike,
                     total_pad_len: int,
                     pulsation_axes: ArrayLike,
-                    pulsation_angles: ArrayLike) -> MeshModel:
+                    pulsation_angles: ArrayLike):
 
-    def update_pulsation(carry, inputs):
-        m, harmonic_ind, period, fourier_params, pulsation_axes, pulsation_angles = carry, *inputs
-
+    def update_pulsation(m, inputs):
+        m_order, l_degree, period, fourier_params, pulsation_axes, pulsation_angles = inputs
         # fourier_params: (3, n_terms, 2) -> pad to (3, max_fourier_order, 2)
-        padded_fourier_params = jnp.pad(fourier_params, ((0, 0), (0, total_pad_len), (0, 0)))
+        padded = jnp.pad(fourier_params, ((0, 0), (0, total_pad_len), (0, 0)))
+        slot = _choose_slot(m, m_order, l_degree, period)
+        return _write_slot(m, slot, m_order, l_degree, period, padded,
+                           pulsation_axes, pulsation_angles), slot
 
-        new_periods = m.pulsation_periods.at[harmonic_ind].set(period)
-        new_fourier_params = m.fourier_series_parameters.at[harmonic_ind].set(
-            padded_fourier_params)
-        new_axes = m.pulsation_axes.at[harmonic_ind].set(pulsation_axes)
-        new_angles = m.pulsation_angles.at[harmonic_ind].set(pulsation_angles)
-
-        return m._replace(pulsation_periods=new_periods,
-                          fourier_series_parameters=new_fourier_params,
-                          pulsation_axes=new_axes,
-                          pulsation_angles=new_angles), None
-
-    updated_m, _ = jax.lax.scan(update_pulsation, m,
-                                (harmonic_indices,
-                                 pulsation_periods, fourier_series_parameters,
-                                 pulsation_axes, pulsation_angles))
-
-    return updated_m
+    return jax.lax.scan(update_pulsation, m,
+                        (m_orders, l_degrees,
+                         pulsation_periods, fourier_series_parameters,
+                         pulsation_axes, pulsation_angles))
 
 
 def add_pulsations(m: MeshModel, m_orders: Float[Array, "n_pulsations"], l_degrees: Float[Array, "n_pulsations"],
@@ -971,9 +1084,21 @@ def add_pulsations(m: MeshModel, m_orders: Float[Array, "n_pulsations"], l_degre
         ValueError: If the mesh model is an instance of PhoebeModel, indicating it is read-only within SPICE.
         ValueError: If the input arrays have inconsistent lengths.
         ValueError: If any degree is ``>= m.max_pulsation_mode``.
-        ValueError: If two modes share the same ``(l, m)``. Each ``(l, m)`` has a
-            single slot on the mesh, so a repeated pair would silently replace
-            the earlier mode.
+        ValueError: If two modes share the same ``(l, m)`` and the same period
+            (the second would replace the first), or, on a host call, the mesh
+            has no free slot left (construct it with a larger ``max_modes``).
+
+    Note:
+        Modes may share ``(l, m)`` if their periods differ, e.g. the fundamental
+        and first-overtone radial modes of a double-mode Cepheid; the displacement
+        is the sum over all modes.
+
+        A host call raises ``ValueError`` when every slot is in use. Under
+        ``jax.jit`` that occupancy check cannot run, and a new mode on a full
+        mesh overwrites the last slot. Same-``(l, m, P)`` replace on a full mesh
+        is still allowed. Callers who need the host check should not add modes
+        inside jit, or should construct the model with a larger ``max_modes``.
+        A jitted overwrite emits a ``UserWarning`` through ``jax.debug.callback``.
     """
     if _is_phoebe_model(m):
         raise ValueError("PHOEBE models are read-only in SPICE.")
@@ -981,7 +1106,7 @@ def add_pulsations(m: MeshModel, m_orders: Float[Array, "n_pulsations"], l_degre
     if not (len(m_orders) == len(l_degrees) == len(periods) == len(fourier_series_parameters)):
         raise ValueError("Input arrays must have consistent lengths.")
 
-    _validate_unique_modes(m_orders, l_degrees)
+    _validate_unique_modes(m_orders, l_degrees, periods)
 
     dtype = m.d_centers.dtype
     fourier_series_parameters = jnp.asarray(fourier_series_parameters, dtype=dtype)
@@ -1007,7 +1132,7 @@ def add_pulsations(m: MeshModel, m_orders: Float[Array, "n_pulsations"], l_degre
 
     _validate_modes(m_orders, l_degrees)
     _validate_mode_capacity(m, l_degrees)
-    harmonic_indices = m_orders + m.max_pulsation_mode * l_degrees
+    _check_free_slots(m, m_orders, l_degrees, periods)
 
     # n_terms is along axis 2 of the (n_pulsations, 3, n_terms, 2) array
     total_pad_len = int(m.fourier_series_parameters.shape[2] -
@@ -1019,10 +1144,10 @@ def add_pulsations(m: MeshModel, m_orders: Float[Array, "n_pulsations"], l_degre
         raise ValueError("travelling must have one entry per pulsation.")
     senses = [_travelling_sense(tr, mo) for tr, mo in zip(travelling, np.asarray(m_orders))]
 
-    m = _add_pulsations(m, periods,
-                        fourier_series_parameters, harmonic_indices, total_pad_len,
-                        pulsation_axes, pulsation_angles)
-    m = _set_travelling(m, harmonic_indices.astype(int), senses)
+    m, harmonic_indices = _add_pulsations(m, periods, fourier_series_parameters,
+                                          jnp.asarray(m_orders), jnp.asarray(l_degrees),
+                                          total_pad_len, pulsation_axes, pulsation_angles)
+    m = _set_travelling(m, harmonic_indices, senses)
 
     if teff is None or isinstance(teff, (str, PulsationTeff)):
         teff = [teff] * len(m_orders)
@@ -1033,7 +1158,7 @@ def add_pulsations(m: MeshModel, m_orders: Float[Array, "n_pulsations"], l_degre
         m = _set_teff_index(m, teff_index)
     if any(spec is not None for spec in specs) or m.pulsation_teff_coupling is not None:
         for k, spec in enumerate(specs):
-            m = _set_pulsation_teff(m, harmonic_indices[k].astype(int), spec)
+            m = _set_pulsation_teff(m, harmonic_indices[k], spec)
     return m
 
 

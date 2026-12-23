@@ -322,6 +322,32 @@ entry per mode (``None`` keeps that mode standing):
 For line-profile variations produced by these modes, see
 :ref:`nonradial-lpv`.
 
+Modes may share :math:`(\ell, m)` if their periods differ; the displacement is
+the sum over all modes. For example, the fundamental and first-overtone radial
+modes of a double-mode Cepheid:
+
+.. code-block:: python
+
+    double_mode = add_pulsations(
+        star,
+        m_orders=jnp.array([0, 0]),
+        l_degrees=jnp.array([0, 0]),
+        periods=jnp.array([3.0, 2.1]),          # P1 / P0 = 0.70
+        fourier_series_parameters=jnp.stack([radial, 0.4 * radial]),
+    )
+
+Adding a mode with the same :math:`(\ell, m)` and period as one already on the
+mesh replaces it. A mesh has ``max_pulsation_mode**2`` mode slots by default;
+pass ``max_modes`` to the constructor for more.
+
+A host call of :func:`~spice.models.mesh_transform.add_pulsation` or
+:func:`~spice.models.mesh_transform.add_pulsations` raises ``ValueError`` when
+every slot is in use. Under ``jax.jit`` that occupancy check cannot run, and a
+new mode on a full mesh overwrites the last slot. Same-``(l, m, P)`` replace on
+a full mesh is still allowed. Callers who need the host check should not add
+modes inside jit, or should construct the model with a larger ``max_modes``.
+A jitted overwrite emits a ``UserWarning``.
+
 .. _pulsation-teff:
 
 Temperature changes
@@ -510,7 +536,8 @@ pulsations on the orbit's bodies and heat them with
 including ``add_pulsation`` with a Teff law inside a compiled function (the
 fitting pattern), Roche stars, custom laws, and derivatives with respect to the
 law's parameters and to time. Without a Teff law, pulsations behave exactly as
-before.
+before. The full-mesh ``ValueError`` is a host check: under ``jax.jit`` a new
+mode on a full mesh overwrites the last slot instead of raising.
 
 Tilted Pulsation Axis
 ^^^^^^^^^^^^^^^^^^^^^
