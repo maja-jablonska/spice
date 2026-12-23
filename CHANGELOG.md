@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.11.0] - 2026-12-23
+
 ### Added
 - Hybrid precision for Mac GPUs. It stays off by default. It turns on when
   the default device cannot run float64, or when the caller opts in. A Mac
@@ -14,6 +16,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The Mac GPU path keeps wavelength-conditioned aemu wavelengths and Doppler
   shifts in float64 on the CPU, builds meshes in float32, and runs the
   float32 network on the GPU.
+- **Pulsation overtones.** Modes may share `(l, m)` when their periods
+  differ; the displacement is the sum over all modes. The fundamental and
+  first-overtone radial modes of a double-mode Cepheid can therefore live on
+  one mesh. `IcosphereModel.construct` and `RocheModel.construct` take a
+  `max_modes` argument (default `max_pulsation_mode**2`, so array shapes and
+  pickled meshes are unchanged). A host call of `add_pulsation` /
+  `add_pulsations` raises `ValueError` when every slot is in use.
+- Optional `[cuda12]` and `[cuda13]` extras for NVIDIA GPU JAX on Linux.
+  They are mutually exclusive; the default install is CPU JAX.
 - **Native Roche geometry**, `spice.models.RocheModel`: a star meshed on its
   Roche equipotential at the volume of `requiv`, with facet-normal μ,
   log g from |∇Ω|, von Zeipel gravity darkening at conserved luminosity,
@@ -74,6 +85,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   heated Teff reused at every epoch (the configuration is rigid; agrees
   with per-epoch heating to < 5 mK). Spheres, mixed pairs and eccentric
   orbits are still heated at every epoch.
+- A mode with the same `(l, m)` and period still replaces the existing
+  mode. The same `(l, m)` with a different period is added alongside it,
+  with a one-time `UserWarning`; 1.9.1 rejected a repeated `(l, m)` in
+  one `add_pulsations` call. `add_pulsations` still rejects an exact
+  repeat of `(l, m, P)` in one call.
+- Under `jax.jit`, a new mode on a full mesh overwrites the last slot and
+  emits a `UserWarning`. Same-`(l, m, P)` replace on a full mesh stays
+  allowed. Callers who need the host occupancy check should not add modes
+  inside jit, or should construct the model with a larger `max_modes`.
+- `scipy>=1.11` is a declared project dependency (`spice.utils.fourier_fit`
+  imports `scipy.optimize`).
 
 ### Fixed
 - **Eclipses at high resolution were too shallow** (0.06–0.2% of the
@@ -91,6 +113,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   overlapping panel raises `ValueError`.
 - Hybrid Mac GPU path keeps float64 orbit tables and jaxkd neighbour search
   on the CPU / in float64 so float32 meshes do not trip dtype mismatches.
+- aemu `flux()` keeps Gauss–Legendre quadrature in the intensity dtype and
+  finishes the float64 result on the CPU, so hybrid Metal evaluation of the
+  disc integral stays in float32 on the GPU.
 
 ## [1.10.0] - 2026-12-02
 
